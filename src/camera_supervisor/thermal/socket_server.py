@@ -130,6 +130,19 @@ class SocketServer:
             self.controller.fan_override = None
             return {"success": True, "fan_mode": "auto"}
         
+        elif cmd_type == 'cpu-fan-override':
+            state = command.get('state')
+            if not isinstance(state, bool):
+                return {"error": "Invalid CPU fan state (true/false)"}
+            if self.controller.cpu_fan is None:
+                return {"error": "CPU fan not configured (CPU_FAN_GPIO)"}
+            self.controller.cpu_fan_override = state
+            return {"success": True, "cpu_fan_override": state}
+
+        elif cmd_type == 'cpu-fan-auto':
+            self.controller.cpu_fan_override = None
+            return {"success": True, "cpu_fan_mode": "auto"}
+
         elif cmd_type == 'set-pid':
             kp = command.get('kp')
             ki = command.get('ki')

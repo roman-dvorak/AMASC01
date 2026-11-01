@@ -224,6 +224,13 @@ Other useful commands:
   ./thermal_control_cli.py fan-auto
   ```
 
+- Manually switch the CPU fan (requires `CPU_FAN_GPIO`) and return it to automatic mode:
+
+  ```bash
+  ./thermal_control_cli.py cpu-fan-override on
+  ./thermal_control_cli.py cpu-fan-auto
+  ```
+
 - Adjust PID parameters:
 
   ```bash
@@ -235,6 +242,30 @@ If you add `--from-file` to `status`, the CLI will read the status directly from
 ```bash
 ./thermal_control_cli.py status --from-file
 ```
+
+### Hardware test
+
+Interactive test of the whole thermal hardware, e.g. after assembly or installation:
+
+```bash
+./thermal_control_cli.py test
+```
+
+1. **Fans** – stops all fans, switches the CPU fan on, then ramps the BODY fan 20 → 100 %;
+   after each step it asks whether the fan really behaves as expected (`y`/`n`).
+2. **Sensors** – checks that DOME, BODY, ENVI and CPU sensors are available, provide fresh readings
+   and that temperature, humidity and pressure are within plausible ranges.
+3. **Heater** – sets the heater to 100 % and waits until the DOME temperature rises by 10 °C,
+   printing temperature and heating rate; reports the time to +1 °C (response) and to +10 °C.
+   Aborts at 60 °C or after 20 minutes.
+
+All outputs are returned to automatic control at the end, also on Ctrl+C. The test prints a PASS/FAIL
+summary and exits with code 0 only when everything passed. Useful options: `--skip-fans`,
+`--skip-sensors`, `--skip-heater`, `--heat-delta`, `--heat-power`, `--heat-timeout`, `--max-temp`
+(see `./thermal_control_cli.py test --help`).
+
+The daemon must be running. Manual fan control requires a working BODY sensor (otherwise the daemon
+stays in failsafe with fans at 100 %), the heater test requires a working DOME sensor.
 
 ## Logging
 

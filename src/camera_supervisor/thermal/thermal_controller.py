@@ -66,6 +66,7 @@ class ThermalController:
         self.cpu_sensor = CPUSensor()
         self.fan_override = None  # Manual fan control override
         self.heater_override = None  # Manual heater control override
+        self.cpu_fan_override = None  # Manual CPU fan control override (True/False)
         
         # Failsafe state tracking
         self.failsafe_mode = False
@@ -131,6 +132,8 @@ class ThermalController:
             "cooling_max": config.COOLING_TEMP_MAX,
             "fan_override": self.fan_override,
             "heater_override": self.heater_override,
+            "cpu_fan_override": self.cpu_fan_override,
+            "cpu_fan_present": self.cpu_fan is not None,
             "error_count": self.error_count,
             "cpu_temp": getattr(self, 'last_cpu_temp', None),
             "cpu_fan_threshold": self.cpu_fan_threshold,
@@ -139,6 +142,10 @@ class ThermalController:
             "dome_available": self.dome_available,
             "body_available": self.body_available,
             "envi_available": self.envi_available,
+            "dome_healthy": self.dome.is_healthy(),
+            "body_healthy": self.body.is_healthy(),
+            "envi_healthy": self.envi.is_healthy(),
+            "cpu_healthy": self.cpu_sensor.is_healthy(),
         }
 
     def set_target_temperature(self, temp):
@@ -314,14 +321,19 @@ class ThermalController:
                             if cpu_temp is not None and cpu_temp >= self.cpu_fan_on_threshold:
                                 self.cpu_fan_state = True
                         
-                        self.cpu_fan.set_state(self.cpu_fan_state)
-                        self.last_cpu_fan_state = self.cpu_fan_state
+                        if self.cpu_fan_override is not None:
+                            cpu_fan_on = self.cpu_fan_override
+                        else:
+                            cpu_fan_on = self.cpu_fan_state
+
+                        self.cpu_fan.set_state(cpu_fan_on)
+                        self.last_cpu_fan_state = cpu_fan_on
                         
                         # Log with reason why fan is on
                         cpu_temp_str = f"{cpu_temp:.2f}°C" if cpu_temp is not None else "N/A"
                         logger.info(
                             f"BODY: {body_temp:.2f}°C | CPU: {cpu_temp_str} | "
-                            f"Fan: {fan_pwm:.1f}% | CPU Fan: {'ON' if self.cpu_fan_state else 'OFF'}"
+                            f"Fan: {fan_pwm:.1f}% | CPU Fan: {'ON' if cpu_fan_on else 'OFF'}"
                         )
                     else:
                         cpu_temp_str = f"{cpu_temp:.2f}°C" if cpu_temp is not None else "N/A"

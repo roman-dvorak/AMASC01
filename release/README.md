@@ -106,6 +106,14 @@ Steps:
   enables and restarts them
 - links CLI as `thermal-control-cli`
 
+### After installation
+
+Check the hardware with the interactive test (fans, sensors, heating):
+
+```bash
+thermal-control-cli test
+```
+
 ### Rollback
 
 ```bash

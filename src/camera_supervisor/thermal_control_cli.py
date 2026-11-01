@@ -7,6 +7,7 @@ import socket
 import json
 import sys
 import argparse
+import time
 
 SOCKET_PATH = "/var/run/thermal-control.sock"
 STATUS_PATH = "/var/run/thermal-control-status.json"
@@ -91,7 +92,11 @@ def cmd_status(args):
     # CPU Section
     print("\n[CPU - Compute Module]")
     print(f"  Temperature:    {fmt(status.get('cpu_temp'))}°C")
-    print(f"  CPU Fan:        {'ON' if status.get('cpu_fan_state') else 'OFF'}")
+    print(f"  CPU Fan:        {'ON' if status.get('cpu_fan_state') else 'OFF'}", end="")
+    if status.get('cpu_fan_override') is not None:
+        print(" (MANUAL)")
+    else:
+        print(" (AUTO)")
     
     # ENVI Section
     print("\n[ENVI - Environment Sensor]")
@@ -171,6 +176,24 @@ def cmd_fan_auto(args):
         print("Fan returned to automatic control")
 
 
+def cmd_cpu_fan_override(args):
+    """Override CPU fan state"""
+    response = send_command({"command": "cpu-fan-override", "state": args.state == "on"})
+    if "error" in response:
+        print(f"Error: {response['error']}")
+    else:
+        print(f"CPU fan manually set to {'ON' if response['cpu_fan_override'] else 'OFF'}")
+
+
+def cmd_cpu_fan_auto(args):
+    """Return CPU fan to automatic control"""
+    response = send_command({"command": "cpu-fan-auto"})
+    if "error" in response:
+        print(f"Error: {response['error']}")
+    else:
+        print("CPU fan returned to automatic control")
+
+
 def cmd_set_pid(args):
     """Set PID parameters"""
     command = {"command": "set-pid"}
@@ -186,6 +209,248 @@ def cmd_set_pid(args):
         print(f"Error: {response['error']}")
     else:
         print(f"PID parameters: Kp={response['kp']}, Ki={response['ki']}, Kd={response['kd']}")
+
+
+# Plausible ranges for sensor values (min, max)
+SENSOR_CHECKS = [
+    # (label, status key, unit, min, max)
+    ("DOME temperature", "dome_temp", "°C", -40.0, 85.0),
+    ("DOME humidity", "dome_humidity", "%", 0.0, 100.0),
+    ("BODY temperature", "body_temp", "°C", -40.0, 85.0),
+    ("BODY humidity", "body_humidity", "%", 0.0, 100.0),
+    ("BODY pressure", "body_pressure", "hPa", 500.0, 1100.0),
+    ("ENVI temperature", "envi_temp", "°C", -40.0, 85.0),
+    ("ENVI humidity", "envi_humidity", "%", 0.0, 100.0),
+    ("CPU temperature", "cpu_temp", "°C", 0.0, 100.0),
+]
+
+
+class HardwareTest:
+    """Interactive hardware test: fans, sensors, heater"""
+
+    def __init__(self, args):
+        self.args = args
+        self.results = []  # (name, "PASS"/"FAIL"/"SKIP", detail)
+
+    def result(self, name, state, detail=""):
+        self.results.append((name, state, detail))
+        print(f"  -> {state}: {name}" + (f" ({detail})" if detail else ""))
+
+    @staticmethod
+    def ask(question):
+        """Ask yes/no question, return True for yes"""
+        while True:
+            try:
+                answer = input(f"  ? {question} [y/n]: ").strip().lower()
+            except EOFError:
+                print()
+                return False
+            if answer in ("y", "yes", "a", "ano"):
+                return True
+            if answer in ("n", "no", "ne"):
+                return False
+
+    @staticmethod
+    def command(command):
+        response = send_command(command)
+        if "error" in response:
+            raise RuntimeError(response["error"])
+        return response
+
+    @staticmethod
+    def status():
+        return send_command({"command": "status"})
+
+    def wait_applied(self, key, value, timeout=5.0):
+        """Wait until the daemon control loop applies the requested output value"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            current = self.status().get(key)
+            if isinstance(value, bool):
+                if bool(current) == value:
+                    return True
+            elif current is not None and abs(current - value) < 0.5:
+                return True
+            time.sleep(0.5)
+        return False
+
+    def restore(self):
+        """Return all outputs to automatic control"""
+        for command in ("heater-auto", "fan-auto", "cpu-fan-auto"):
+            try:
+                send_command({"command": command})
+            except SystemExit:
+                pass
+
+    # ------------------------------------------------------------------
+    def test_fans(self):
+        print("\n[1/3] Fans")
+        status = self.status()
+        if status.get("failsafe_mode") or not status.get("body_available"):
+            # The daemon ignores manual fan control without BODY sensor
+            self.result("Fans", "FAIL", "BODY sensor unavailable / failsafe mode, manual fan control not possible")
+            return
+        cpu_fan = status.get("cpu_fan_present", False)
+
+        print("  Stopping all fans...")
+        self.command({"command": "fan-override", "percent": 0})
+        if cpu_fan:
+            self.command({"command": "cpu-fan-override", "state": False})
+        time.sleep(self.args.fan_step_time)
+        if self.ask("Are all fans stopped?"):
+            self.result("Fans off", "PASS")
+        else:
+            self.result("Fans off", "FAIL", "fan running at 0%")
+
+        if cpu_fan:
+            print("  Turning CPU fan ON...")
+            self.command({"command": "cpu-fan-override", "state": True})
+            if not self.wait_applied("cpu_fan_state", True):
+                self.result("CPU fan", "FAIL", "daemon did not apply CPU fan state")
+            elif self.ask("Is the CPU fan spinning?"):
+                self.result("CPU fan", "PASS")
+            else:
+                self.result("CPU fan", "FAIL", "not spinning")
+            self.command({"command": "cpu-fan-override", "state": False})
+        else:
+            self.result("CPU fan", "SKIP", "CPU_FAN_GPIO not configured")
+
+        print("  Ramping BODY fan up...")
+        applied = True
+        for percent in (20, 40, 60, 80, 100):
+            self.command({"command": "fan-override", "percent": percent})
+            applied &= self.wait_applied("fan_pwm", percent)
+            print(f"    BODY fan {percent:3d}%")
+            time.sleep(self.args.fan_step_time)
+        if not applied:
+            self.result("BODY fan", "FAIL", "daemon did not apply fan PWM")
+        elif self.ask("Did the BODY fan gradually speed up?"):
+            self.result("BODY fan", "PASS")
+        else:
+            self.result("BODY fan", "FAIL", "did not speed up")
+        self.command({"command": "fan-override", "percent": 0})
+
+        if cpu_fan:
+            self.command({"command": "cpu-fan-auto"})
+        self.command({"command": "fan-auto"})
+
+    # ------------------------------------------------------------------
+    def test_sensors(self):
+        print("\n[2/3] Sensors")
+        status = self.status()
+
+        for name in ("dome", "body", "envi", "cpu"):
+            available = status.get(f"{name}_available", True)
+            healthy = status.get(f"{name}_healthy")
+            if not available:
+                self.result(f"{name.upper()} sensor", "FAIL", "not available")
+            elif healthy is False:
+                self.result(f"{name.upper()} sensor", "FAIL", "no fresh reading")
+            else:
+                self.result(f"{name.upper()} sensor", "PASS")
+
+        for label, key, unit, vmin, vmax in SENSOR_CHECKS:
+            value = status.get(key)
+            if value is None:
+                self.result(label, "FAIL", "no value")
+            elif not vmin <= value <= vmax:
+                self.result(label, "FAIL", f"{value:.1f} {unit} out of range {vmin:g}..{vmax:g} {unit}")
+            else:
+                self.result(label, "PASS", f"{value:.1f} {unit}")
+
+        if status.get("failsafe_mode"):
+            self.result("Failsafe mode", "FAIL", "daemon is in failsafe mode")
+        if status.get("error_count", 0):
+            self.result("Read errors", "FAIL", f"error count {status['error_count']}")
+
+    # ------------------------------------------------------------------
+    def test_heater(self):
+        args = self.args
+        print("\n[3/3] Heater")
+        status = self.status()
+        start_temp = status.get("dome_temp")
+        if not status.get("dome_available") or start_temp is None or status.get("failsafe_mode"):
+            self.result("Heater", "FAIL", "DOME sensor unavailable, cannot measure heating")
+            return
+        target = start_temp + args.heat_delta
+        if target > args.max_temp:
+            self.result("Heater", "FAIL", f"target {target:.1f}°C exceeds max {args.max_temp:.1f}°C")
+            return
+
+        print(f"  Heater {args.heat_power:g}%, waiting for DOME {start_temp:.1f}°C -> {target:.1f}°C "
+              f"(timeout {args.heat_timeout:.0f} s, Ctrl+C to abort)")
+        self.command({"command": "heater-override", "percent": args.heat_power})
+        if not self.wait_applied("heater_pwm", args.heat_power):
+            self.result("Heater", "FAIL", "daemon did not apply heater PWM")
+            return
+
+        start = time.time()
+        response_time = None
+        while True:
+            time.sleep(args.heat_interval)
+            elapsed = time.time() - start
+            status = self.status()
+            temp = status.get("dome_temp")
+            if not status.get("dome_available") or temp is None:
+                self.result("Heater", "FAIL", f"DOME sensor lost after {elapsed:.0f} s")
+                return
+            rise = temp - start_temp
+            rate = rise / elapsed * 60.0
+            if response_time is None and rise >= 1.0:
+                response_time = elapsed
+            print(f"    [{int(elapsed) // 60:02d}:{int(elapsed) % 60:02d}] DOME {temp:5.1f}°C "
+                  f"({rise:+.1f}°C, {rate:.2f}°C/min)")
+
+            if temp >= args.max_temp:
+                self.result("Heater", "FAIL", f"DOME reached max {args.max_temp:.1f}°C")
+                return
+            if rise >= args.heat_delta:
+                self.result("Heater", "PASS",
+                            f"+{rise:.1f}°C in {elapsed:.0f} s ({rate:.2f}°C/min), "
+                            f"+1°C after {response_time:.0f} s")
+                return
+            if elapsed >= args.heat_timeout:
+                self.result("Heater", "FAIL",
+                            f"only +{rise:.1f}°C in {elapsed:.0f} s ({rate:.2f}°C/min)")
+                return
+
+    # ------------------------------------------------------------------
+    def run(self):
+        print("=" * 60)
+        print("  Thermal Control Hardware Test")
+        print("=" * 60)
+        print("Outputs are controlled manually during the test and returned")
+        print("to automatic control at the end.")
+
+        try:
+            if not self.args.skip_fans:
+                self.test_fans()
+            if not self.args.skip_sensors:
+                self.test_sensors()
+            if not self.args.skip_heater:
+                self.test_heater()
+        except KeyboardInterrupt:
+            print()
+            self.result("Test", "FAIL", "aborted by user")
+        except RuntimeError as e:
+            self.result("Test", "FAIL", str(e))
+        finally:
+            self.restore()
+
+        print("\n" + "=" * 60)
+        print("  Summary")
+        print("=" * 60)
+        for name, state, detail in self.results:
+            print(f"  {state:4s}  {name}" + (f" - {detail}" if detail else ""))
+        failed = sum(1 for _, state, _ in self.results if state == "FAIL")
+        print("=" * 60)
+        print("  RESULT: " + ("PASS" if failed == 0 else f"FAIL ({failed} failed)"))
+        return failed == 0
+
+
+def cmd_test(args):
+    """Run interactive hardware test"""
+    sys.exit(0 if HardwareTest(args).run() else 1)
 
 
 def main():
@@ -230,6 +495,39 @@ def main():
     # Fan auto
     fan_auto_parser = subparsers.add_parser('fan-auto', help='Return fan to automatic control')
     fan_auto_parser.set_defaults(func=cmd_fan_auto)
+
+    # CPU fan override
+    cpu_fan_override_parser = subparsers.add_parser('cpu-fan-override', help='Manually switch CPU fan on/off')
+    cpu_fan_override_parser.add_argument('state', choices=['on', 'off'], help='CPU fan state')
+    cpu_fan_override_parser.set_defaults(func=cmd_cpu_fan_override)
+
+    # CPU fan auto
+    cpu_fan_auto_parser = subparsers.add_parser('cpu-fan-auto', help='Return CPU fan to automatic control')
+    cpu_fan_auto_parser.set_defaults(func=cmd_cpu_fan_auto)
+
+    # Hardware test
+    test_parser = subparsers.add_parser(
+        'test', help='Interactive hardware test (fans, sensors, heater)',
+        description='Interactive hardware test: spins up fans and asks for confirmation, '
+                    'checks all sensor values, then heats the DOME and measures the time '
+                    'needed for the temperature rise. All outputs are returned to automatic '
+                    'control at the end. Exit code is 0 when all checks pass.')
+    test_parser.add_argument('--skip-fans', action='store_true', help='Skip fan test')
+    test_parser.add_argument('--skip-sensors', action='store_true', help='Skip sensor check')
+    test_parser.add_argument('--skip-heater', action='store_true', help='Skip heater test')
+    test_parser.add_argument('--fan-step-time', type=float, default=3.0, metavar='S',
+                             help='Seconds per fan step (default: 3)')
+    test_parser.add_argument('--heat-delta', type=float, default=10.0, metavar='C',
+                             help='Required DOME temperature rise (default: 10°C)')
+    test_parser.add_argument('--heat-power', type=float, default=100.0, metavar='PCT',
+                             help='Heater power during test (default: 100%%)')
+    test_parser.add_argument('--heat-timeout', type=float, default=1200.0, metavar='S',
+                             help='Max heating time (default: 1200 s)')
+    test_parser.add_argument('--heat-interval', type=float, default=10.0, metavar='S',
+                             help='Temperature print interval (default: 10 s)')
+    test_parser.add_argument('--max-temp', type=float, default=60.0, metavar='C',
+                             help='Abort heating above this DOME temperature (default: 60°C)')
+    test_parser.set_defaults(func=cmd_test)
 
     # Set PID
     pid_parser = subparsers.add_parser('set-pid', help='Set PID parameters')
