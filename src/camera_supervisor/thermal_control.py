@@ -191,6 +191,8 @@ def main():
         body_fan_threshold=args.body_fan_threshold
     )
     
+    controller.board_variant = board_variant or None
+
     # Update controller's runtime config to match global config
     controller.target_temp = config.TARGET_TEMP
     controller.cooling_min = config.COOLING_TEMP_MIN

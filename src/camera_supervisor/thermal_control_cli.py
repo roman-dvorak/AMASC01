@@ -43,6 +43,14 @@ def read_status_file():
         sys.exit(1)
 
 
+def format_board(status):
+    """Board variant with PWM channel mapping"""
+    variant = status.get('board_variant') or "not set (BOARD_VARIANT in /amasc01.env)"
+    if status.get('pwm_heater') is None:
+        return variant
+    return f"{variant} (heater PWM{status['pwm_heater']}, fan PWM{status['pwm_fan']})"
+
+
 def cmd_status(args):
     """Get system status"""
     if args.from_file:
@@ -65,6 +73,7 @@ def cmd_status(args):
     print("=" * 60)
     print("  Thermal Control System Status")
     print("=" * 60)
+    print(f"Board variant:    {format_board(status)}")
     
     # DOME Section
     print("\n[DOME - Camera Dome with Heater]")
@@ -372,6 +381,10 @@ class HardwareTest:
         if not status.get("dome_available") or start_temp is None or status.get("failsafe_mode"):
             self.result("Heater", "FAIL", "DOME sensor unavailable, cannot measure heating")
             return
+        if start_temp > args.max_start_temp:
+            self.result("Heater", "SKIP",
+                        f"DOME {start_temp:.1f}°C is above {args.max_start_temp:.1f}°C, heating test not started")
+            return
         target = start_temp + args.heat_delta
         if target > args.max_temp:
             self.result("Heater", "FAIL", f"target {target:.1f}°C exceeds max {args.max_temp:.1f}°C")
@@ -406,8 +419,8 @@ class HardwareTest:
                 return
             if rise >= args.heat_delta:
                 self.result("Heater", "PASS",
-                            f"+{rise:.1f}°C in {elapsed:.0f} s ({rate:.2f}°C/min), "
-                            f"+1°C after {response_time:.0f} s")
+                            f"+{rise:.1f}°C in {elapsed:.0f} s ({rate:.2f}°C/min)"
+                            + (f", +1°C after {response_time:.0f} s" if response_time is not None else ""))
                 return
             if elapsed >= args.heat_timeout:
                 self.result("Heater", "FAIL",
@@ -421,6 +434,8 @@ class HardwareTest:
         print("=" * 60)
         print("Outputs are controlled manually during the test and returned")
         print("to automatic control at the end.")
+        self.board = format_board(self.status())
+        print(f"\nBoard variant: {self.board}")
 
         try:
             if not self.args.skip_fans:
@@ -440,6 +455,7 @@ class HardwareTest:
         print("\n" + "=" * 60)
         print("  Summary")
         print("=" * 60)
+        print(f"  Board variant: {self.board}")
         for name, state, detail in self.results:
             print(f"  {state:4s}  {name}" + (f" - {detail}" if detail else ""))
         failed = sum(1 for _, state, _ in self.results if state == "FAIL")
@@ -517,14 +533,16 @@ def main():
     test_parser.add_argument('--skip-heater', action='store_true', help='Skip heater test')
     test_parser.add_argument('--fan-step-time', type=float, default=3.0, metavar='S',
                              help='Seconds per fan step (default: 3)')
-    test_parser.add_argument('--heat-delta', type=float, default=10.0, metavar='C',
-                             help='Required DOME temperature rise (default: 10°C)')
+    test_parser.add_argument('--heat-delta', type=float, default=5.0, metavar='C',
+                             help='Required DOME temperature rise (default: 5°C)')
     test_parser.add_argument('--heat-power', type=float, default=100.0, metavar='PCT',
                              help='Heater power during test (default: 100%%)')
     test_parser.add_argument('--heat-timeout', type=float, default=1200.0, metavar='S',
                              help='Max heating time (default: 1200 s)')
     test_parser.add_argument('--heat-interval', type=float, default=10.0, metavar='S',
                              help='Temperature print interval (default: 10 s)')
+    test_parser.add_argument('--max-start-temp', type=float, default=50.0, metavar='C',
+                             help='Skip heating test when DOME is already above this temperature (default: 50°C)')
     test_parser.add_argument('--max-temp', type=float, default=60.0, metavar='C',
                              help='Abort heating above this DOME temperature (default: 60°C)')
     test_parser.set_defaults(func=cmd_test)

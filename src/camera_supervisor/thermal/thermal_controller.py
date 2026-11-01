@@ -67,6 +67,7 @@ class ThermalController:
         self.fan_override = None  # Manual fan control override
         self.heater_override = None  # Manual heater control override
         self.cpu_fan_override = None  # Manual CPU fan control override (True/False)
+        self.board_variant = None  # BOARD_VARIANT from /amasc01.env
         
         # Failsafe state tracking
         self.failsafe_mode = False
@@ -134,6 +135,9 @@ class ThermalController:
             "heater_override": self.heater_override,
             "cpu_fan_override": self.cpu_fan_override,
             "cpu_fan_present": self.cpu_fan is not None,
+            "board_variant": self.board_variant,
+            "pwm_heater": self.heater.channel,
+            "pwm_fan": self.fan.channel,
             "error_count": self.error_count,
             "cpu_temp": getattr(self, 'last_cpu_temp', None),
             "cpu_fan_threshold": self.cpu_fan_threshold,

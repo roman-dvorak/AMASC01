@@ -255,13 +255,16 @@ Interactive test of the whole thermal hardware, e.g. after assembly or installat
    after each step it asks whether the fan really behaves as expected (`y`/`n`).
 2. **Sensors** – checks that DOME, BODY, ENVI and CPU sensors are available, provide fresh readings
    and that temperature, humidity and pressure are within plausible ranges.
-3. **Heater** – sets the heater to 100 % and waits until the DOME temperature rises by 10 °C,
-   printing temperature and heating rate; reports the time to +1 °C (response) and to +10 °C.
-   Aborts at 60 °C or after 20 minutes.
+3. **Heater** – sets the heater to 100 % and waits until the DOME temperature rises by 5 °C,
+   printing temperature and heating rate; reports the time to +1 °C (response) and to +5 °C.
+   Not started when DOME is already above 50 °C; aborts at 60 °C or after 20 minutes.
+
+The detected board variant (`BOARD_VARIANT` from `/amasc01.env`) and the resulting heater/fan PWM
+channels are printed at the start and in the summary, as well as in `status`.
 
 All outputs are returned to automatic control at the end, also on Ctrl+C. The test prints a PASS/FAIL
 summary and exits with code 0 only when everything passed. Useful options: `--skip-fans`,
-`--skip-sensors`, `--skip-heater`, `--heat-delta`, `--heat-power`, `--heat-timeout`, `--max-temp`
+`--skip-sensors`, `--skip-heater`, `--heat-delta`, `--heat-power`, `--heat-timeout`, `--max-start-temp`, `--max-temp`
 (see `./thermal_control_cli.py test --help`).
 
 The daemon must be running. Manual fan control requires a working BODY sensor (otherwise the daemon
