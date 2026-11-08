@@ -108,11 +108,20 @@ Steps:
 
 ### After installation
 
+Set the board revision in `/amasc01.env` (e.g. `BOARD_VARIANT=AMRPI4HAT01D`, see
+[AMRPI4HAT01](../doc/amrpi4hat01.md#board-revision-in-software)) and restart the service:
+
+```bash
+sudo systemctl restart thermal-control
+```
+
 Check the hardware with the interactive test (fans, sensors, heating):
 
 ```bash
 thermal-control-cli test
 ```
+
+See [Thermal control](../doc/thermal-control.md) for configuration and troubleshooting.
 
 ### Rollback
 

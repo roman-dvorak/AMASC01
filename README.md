@@ -20,11 +20,21 @@ firmware/software development and customization of the camera.
 - `release/`  
   Release packaging and installer for the camera, see [release/README.md](release/README.md).
 
+- `doc/`  
+  User documentation, see [Documentation](#documentation).
+
 Additional firmware and support tools may be added under `src/` in the future as the platform evolves.
 
-## Camera supervisor
+## Documentation
 
-For detailed documentation, installation and `systemd` integration, see [src/camera_supervisor/README.md](src/camera_supervisor/README.md)
+- [Thermal control](doc/thermal-control.md) – dome heating, ventilation, configuration, CLI, hardware test,
+  troubleshooting.
+- [AMRPI4HAT01 carrier board](doc/amrpi4hat01.md) – hardware, GPIO and I²C map, connectors, board variant, AMHATLED01 LED board.
+- [Release & installation](release/README.md) – creating releases, installer options, rollback.
+- [Camera supervisor developer notes](src/camera_supervisor/README.md) – code layout, running from git, socket
+  protocol.
+
+## Camera supervisor
 
 ### Installation from GitHub release
 
@@ -32,7 +42,13 @@ For detailed documentation, installation and `systemd` integration, see [src/cam
 curl -fsSL https://github.com/roman-dvorak/AMASC01/releases/latest/download/install.sh | sudo bash
 ```
 
-See [release/README.md](release/README.md) for details (creating releases, options, installation report, rollback).
+Then set the board revision in `/amasc01.env` (e.g. `BOARD_VARIANT=AMRPI4HAT01D`), restart the service and run the
+hardware test:
+
+```bash
+sudo systemctl restart thermal-control
+thermal-control-cli test
+```
 
 ### Quick status check
 
