@@ -42,7 +42,7 @@ CPU_FAN_KICK_TIME = 1.0      # full power for this long when the fan starts from
 LED_DIM_GPIO = 17            # LED dimming on AMHATLED01 (J8 pin 7), AMRPI4HAT01E and later
 LED_PWM_PERIOD_NS = 2_000_000  # 500 Hz, no visible flicker
 LED_BRIGHTNESS = 100.0       # default LED brightness (%), daytime
-LED_NIGHT_BRIGHTNESS = 0.0   # LED brightness at night (%), 0 = off
+LED_NIGHT_BRIGHTNESS = 10.0  # LED brightness at night (%), 0 = off
 LED_NIGHT_START = "18:00"    # night window in local time (may cross midnight), None = no night dimming
 LED_NIGHT_END = "07:00"
 LED_NIGHT_DELAY = 300.0      # full LED brightness for this long after boot, also at night (s)

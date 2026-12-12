@@ -72,7 +72,7 @@ Only the values below can be set from the command line or environment; everythin
 | `--cpu-fan-threshold` | `CPU_FAN_THRESHOLD` | 60 °C |
 | `--cpu-fan-full-temp` | `CPU_FAN_FULL_TEMP` | 70 °C |
 | `--led-brightness` | `LED_BRIGHTNESS` | 100 % (day) |
-| `--led-night-brightness` | `LED_NIGHT_BRIGHTNESS` | 0 % |
+| `--led-night-brightness` | `LED_NIGHT_BRIGHTNESS` | 10 % |
 | `--led-night-start` | `LED_NIGHT_START` | 18:00 (`none` = no night dimming) |
 | `--led-night-end` | `LED_NIGHT_END` | 07:00 |
 | `--led-night-delay` | `LED_NIGHT_DELAY` | 300 s after boot |

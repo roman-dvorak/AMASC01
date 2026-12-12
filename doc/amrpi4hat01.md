@@ -96,13 +96,13 @@ The STORAGE LED is `/sys/class/leds/sdact`.
 #### Dimming
 
 On **AMRPI4HAT01E** the brightness of all three LEDs can be reduced or the LEDs switched off. The thermal control
-service drives the dimming input with a 500 Hz PWM signal and by default **switches the LEDs off at night**
+service drives the dimming input with a 500 Hz PWM signal and by default **dims the LEDs to 10 % at night**
 (18:00–07:00 local time), 5 minutes after the camera starts. The schedule is set in `/amasc01.env`, see
 [thermal control – configuration](thermal-control.md#configuration):
 
 ```ini
 LED_BRIGHTNESS=100        # day
-LED_NIGHT_BRIGHTNESS=0    # night, 0 = off
+LED_NIGHT_BRIGHTNESS=10   # night, 0 = off
 LED_NIGHT_START=18:00
 LED_NIGHT_END=07:00
 ```

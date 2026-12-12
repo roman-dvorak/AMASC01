@@ -82,7 +82,7 @@ The daemon runs a loop once per second:
    and stops at 40.5 °C. A fan starting from standstill gets 100 % for 1 s so that it spins up reliably. Without the
    `pwm-gpio` overlay the fan is only switched on and off at the same temperatures.
 4. **LEDs** (AMRPI4HAT01E) – between `LED_NIGHT_START` and `LED_NIGHT_END` (local time, default 18:00–07:00) the
-   LEDs run at `LED_NIGHT_BRIGHTNESS` (default 0 % = off), otherwise at `LED_BRIGHTNESS`. During the first
+   LEDs run at `LED_NIGHT_BRIGHTNESS` (default 10 %, 0 = off), otherwise at `LED_BRIGHTNESS`. During the first
    `LED_NIGHT_DELAY` seconds after boot (default 5 minutes) they stay at the day brightness also at night, so you can
    see that the camera started. The delay counts from the boot of the Raspberry Pi, a restart of the service does
    not start it again. Night is decided by the clock only (no sunrise/sunset); the clock comes from NTP or the
@@ -133,7 +133,7 @@ sudo systemctl restart thermal-control
 | `CPU_FAN_THRESHOLD` | `45` | CPU fan threshold in °C (±10 % hysteresis) |
 | `CPU_FAN_FULL_TEMP` | `65` | CPU temperature in °C for 100 % CPU fan speed |
 | `LED_BRIGHTNESS` | `100` | LED brightness by day in % (perceived, 0 = off), AMRPI4HAT01E only |
-| `LED_NIGHT_BRIGHTNESS` | `0` | LED brightness at night in % |
+| `LED_NIGHT_BRIGHTNESS` | `10` | LED brightness at night in %, 0 = off |
 | `LED_NIGHT_START` | `18:00` | start of the night, local time; `none` = no night dimming |
 | `LED_NIGHT_END` | `07:00` | end of the night, local time |
 | `LED_NIGHT_DELAY` | `300` | seconds after boot with day brightness also at night |
@@ -144,7 +144,7 @@ Example:
 ```ini
 BOARD_VARIANT=AMRPI4HAT01E
 TARGET_TEMP=15
-LED_NIGHT_BRIGHTNESS=5
+LED_NIGHT_BRIGHTNESS=0
 LED_NIGHT_START=17:00
 ```
 
