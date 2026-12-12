@@ -1,12 +1,14 @@
 """
 Configuration constants for thermal control system
 """
+from pathlib import Path
 
 # Target temperatures
 TARGET_TEMP = 20.0  # Target temperature for DOME sensor (°C)
 COOLING_TEMP_MIN = 10.0  # Temperature for 0% fan speed
 COOLING_TEMP_MAX = 40.0  # Temperature for 100% fan speed
 CPU_FAN_THRESHOLD = 60.0  # CPU temperature to turn on CPU fan (°C)
+CPU_FAN_FULL_TEMP = 70.0  # CPU temperature for 100% CPU fan speed (°C), PWM mode only
 BODY_FAN_THRESHOLD = 35.0  # BODY temperature to turn on CPU fan (°C)
 
 # I2C Configuration - Sensor locations
@@ -30,6 +32,21 @@ PWM_HEATER = 0  # PWM0 for DOME heating
 PWM_FAN = 1     # PWM1 for BODY fan
 PWM_HEATER_INVERTED = False  # If True, 100% = OFF, 0% = ON
 PWM_FAN_INVERTED = False     # If True, 100% = OFF, 0% = ON
+PWM_SYSFS = Path("/sys/class/pwm")
+PWM_PERIOD_NS = 20_000_000   # 50 Hz for heater and fans
+
+# Software PWM (kernel pwm-gpio driver, 'dtoverlay=pwm-gpio,gpio=N' in config.txt)
+CPU_FAN_PWM_GPIO = 6         # CPU fan (J6), all AMRPI4HAT01 revisions
+CPU_FAN_MIN_PWM = 30.0       # lowest duty cycle at which the fan still spins reliably (%)
+CPU_FAN_KICK_TIME = 1.0      # full power for this long when the fan starts from standstill (s)
+LED_DIM_GPIO = 17            # LED dimming on AMHATLED01 (J8 pin 7), AMRPI4HAT01E and later
+LED_PWM_PERIOD_NS = 2_000_000  # 500 Hz, no visible flicker
+LED_BRIGHTNESS = 100.0       # default LED brightness (%)
+LED_GAMMA = 2.2              # perceived brightness -> duty cycle
+
+# Board variants (BOARD_VARIANT in /amasc01.env)
+PWM_SWAPPED_VARIANTS = ("AMRPI4HAT01D", "AMRPI4HAT01E")  # heater on PWM1, body fan on PWM0
+LED_DIM_VARIANTS = ("AMRPI4HAT01E",)                     # GPIO17 wired to the LED dimming input
 
 # PID Parameters
 KP = 10.0  # Proportional gain
@@ -46,6 +63,7 @@ SENSOR_TIMEOUT = 10  # seconds
 FAILSAFE_HEATER_PWM = 0.0      # Heater OFF for safety
 FAILSAFE_FAN_PWM = 100.0       # Fan FULL for cooling
 FAILSAFE_CPU_FAN_STATE = True  # CPU fan ON for safety
+FAILSAFE_CPU_FAN_PWM = 100.0   # CPU fan FULL (PWM mode)
 
 # Socket configuration
 SOCKET_PATH = "/var/run/thermal-control.sock"

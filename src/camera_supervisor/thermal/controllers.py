@@ -107,16 +107,53 @@ class GPIOController:
             logger.error(f"Failed to disable GPIO{self.pin}: {e}")
 
 
+def _pwm_gpio_pin(of_node):
+    """GPIO number of a pwm-gpio device tree node, None for other PWM chips"""
+    try:
+        if b"pwm-gpio" not in (of_node / "compatible").read_bytes():
+            return None
+        gpios = (of_node / "gpios").read_bytes()  # <&gpio PIN FLAGS>, big-endian u32 cells
+        return int.from_bytes(gpios[4:8], "big")
+    except OSError:
+        return None
+
+
+def find_pwmchip(gpio=None):
+    """Find a PWM chip in /sys/class/pwm.
+
+    gpio=None: the SoC hardware PWM (the first chip that is not a pwm-gpio).
+    gpio=N:    the software PWM created by 'dtoverlay=pwm-gpio,gpio=N'.
+
+    pwmchipN numbers depend on the probe order, so with pwm-gpio overlays the
+    hardware PWM is not necessarily pwmchip0. Returns a Path or None.
+    """
+    chips = sorted(PWM_SYSFS.glob("pwmchip*"), key=lambda p: int(p.name[7:]))
+    for chip in chips:
+        pin = _pwm_gpio_pin(chip / "device" / "of_node")
+        if gpio is None and pin is None:
+            return chip
+        if gpio is not None and pin == gpio:
+            return chip
+    return None
+
+
 class PWMController:
-    """Control PWM outputs via sysfs"""
-    
-    def __init__(self, channel, inverted=False):
+    """Control a PWM output via sysfs.
+
+    chip: Path of /sys/class/pwm/pwmchipN; None = SoC hardware PWM.
+    period_ns: PWM period (default 20 ms = 50 Hz).
+    """
+
+    def __init__(self, channel, inverted=False, chip=None, period_ns=PWM_PERIOD_NS):
         self.channel = channel
         self.inverted = inverted
-        self.base_path = Path(f"/sys/class/pwm/pwmchip0")
+        self.period_ns = int(period_ns)
+        if chip is None:
+            chip = find_pwmchip() or PWM_SYSFS / "pwmchip0"
+        self.base_path = Path(chip)
         self.pwm_path = self.base_path / f"pwm{channel}"
         self.enabled = False
-        
+
     def setup(self):
         """Initialize PWM channel"""
         try:
@@ -125,49 +162,57 @@ class PWMController:
                 with open(self.base_path / "export", "w") as f:
                     f.write(str(self.channel))
                 time.sleep(0.1)
-            
-            # Set period (20ms = 50Hz)
+
+            # A duty cycle left from a previous run may be longer than the new
+            # period, which the kernel rejects - clear it first.
+            try:
+                with open(self.pwm_path / "duty_cycle", "w") as f:
+                    f.write("0")
+            except OSError:
+                pass
+
             with open(self.pwm_path / "period", "w") as f:
-                f.write("20000000")  # 20ms in nanoseconds
-            
+                f.write(str(self.period_ns))
+
             self.enabled = True
             inverted_str = " (inverted)" if self.inverted else ""
-            logger.info(f"PWM{self.channel} initialized successfully{inverted_str}")
+            logger.info(f"PWM {self.base_path.name}/pwm{self.channel} initialized, "
+                        f"{1e9 / self.period_ns:g} Hz{inverted_str}")
             return True
         except Exception as e:
-            logger.error(f"Failed to setup PWM{self.channel}: {e}")
+            logger.error(f"Failed to setup PWM {self.base_path.name}/pwm{self.channel}: {e}")
             return False
-    
+
     def set_duty_cycle(self, percent):
         """Set PWM duty cycle (0-100%)"""
         if not self.enabled:
             return False
-        
+
         try:
             percent = max(0.0, min(100.0, percent))
-            
+
             # Apply inversion if configured
             if self.inverted:
                 actual_percent = 100.0 - percent
             else:
                 actual_percent = percent
-                
-            duty_ns = int(20000000 * actual_percent / 100.0)
-            
+
+            duty_ns = int(self.period_ns * actual_percent / 100.0)
+
             with open(self.pwm_path / "duty_cycle", "w") as f:
                 f.write(str(duty_ns))
-            
+
             # Enable PWM if not already enabled
             with open(self.pwm_path / "enable", "r") as f:
                 if f.read().strip() != "1":
                     with open(self.pwm_path / "enable", "w") as f:
                         f.write("1")
-            
+
             return True
         except Exception as e:
-            logger.error(f"Failed to set PWM{self.channel} duty cycle: {e}")
+            logger.error(f"Failed to set PWM {self.base_path.name}/pwm{self.channel} duty cycle: {e}")
             return False
-    
+
     def disable(self):
         """Disable PWM output"""
         try:
@@ -177,9 +222,9 @@ class PWMController:
                 with open(self.pwm_path / "duty_cycle", "w") as f:
                     f.write("0")
             self.enabled = False
-            logger.info(f"PWM{self.channel} disabled")
+            logger.info(f"PWM {self.base_path.name}/pwm{self.channel} disabled")
         except Exception as e:
-            logger.error(f"Failed to disable PWM{self.channel}: {e}")
+            logger.error(f"Failed to disable PWM {self.base_path.name}/pwm{self.channel}: {e}")
 
 
 class PIDController:

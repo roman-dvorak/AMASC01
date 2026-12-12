@@ -131,17 +131,36 @@ class SocketServer:
             return {"success": True, "fan_mode": "auto"}
         
         elif cmd_type == 'cpu-fan-override':
+            # 'percent' (0-100) or legacy 'state' (true/false = 100/0 %)
+            percent = command.get('percent')
             state = command.get('state')
-            if not isinstance(state, bool):
-                return {"error": "Invalid CPU fan state (true/false)"}
+            if percent is None and isinstance(state, bool):
+                percent = 100.0 if state else 0.0
+            if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+                return {"error": "Invalid CPU fan value (percent 0-100 or state true/false)"}
             if self.controller.cpu_fan is None:
-                return {"error": "CPU fan not configured (CPU_FAN_GPIO)"}
-            self.controller.cpu_fan_override = state
-            return {"success": True, "cpu_fan_override": state}
+                return {"error": "CPU fan not configured (CPU_FAN_PWM_GPIO / CPU_FAN_GPIO)"}
+            if self.controller.cpu_fan_mode == 'gpio':
+                percent = 100.0 if percent > 0 else 0.0  # on/off only
+            self.controller.cpu_fan_override = float(percent)
+            return {"success": True, "cpu_fan_override": float(percent),
+                    "cpu_fan_mode": self.controller.cpu_fan_mode}
 
         elif cmd_type == 'cpu-fan-auto':
             self.controller.cpu_fan_override = None
             return {"success": True, "cpu_fan_mode": "auto"}
+
+        elif cmd_type == 'led-brightness':
+            percent = command.get('percent')
+            if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+                return {"error": "Invalid LED brightness (0-100)"}
+            if self.controller.led is None:
+                return {"error": "LED dimming not available (needs BOARD_VARIANT=AMRPI4HAT01E "
+                                 "and dtoverlay=pwm-gpio,gpio=17)"}
+            if not self.controller.set_led_brightness(percent):
+                return {"error": "Failed to set LED PWM"}
+            return {"success": True, "led_brightness": self.controller.led_brightness,
+                    "led_pwm": self.controller.last_led_pwm}
 
         elif cmd_type == 'set-pid':
             kp = command.get('kp')

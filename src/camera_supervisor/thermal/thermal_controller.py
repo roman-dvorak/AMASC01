@@ -8,7 +8,7 @@ import math
 
 from . import config
 from .sensors import SHT31Sensor, SHT40Sensor, BME280Sensor, CPUSensor
-from .controllers import PWMController, GPIOController, PIDController
+from .controllers import PWMController, GPIOController, PIDController, find_pwmchip
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +32,18 @@ def calculate_dew_point(temperature_c, humidity_percent):
 class ThermalController:
     """Main thermal control system"""
 
-    def __init__(self, cpu_fan_gpio=None, 
+    def __init__(self, cpu_fan_gpio=None,
                  cpu_fan_threshold=config.CPU_FAN_THRESHOLD,
-                 body_fan_threshold=config.BODY_FAN_THRESHOLD):
+                 body_fan_threshold=config.BODY_FAN_THRESHOLD,
+                 cpu_fan_pwm_gpio=config.CPU_FAN_PWM_GPIO,
+                 cpu_fan_full_temp=config.CPU_FAN_FULL_TEMP,
+                 led_dim_gpio=None,
+                 led_brightness=config.LED_BRIGHTNESS):
+        """cpu_fan_pwm_gpio: GPIO of the pwm-gpio overlay driving the CPU fan (preferred).
+        cpu_fan_gpio: sysfs GPIO number for on/off control, used when the pwm-gpio
+        chip is not present (overlay not loaded yet, e.g. before the reboot).
+        led_dim_gpio: GPIO of the pwm-gpio overlay driving LED dimming, None = no dimming.
+        """
         self.running = False
         
         # Initialize sensors based on configured types
@@ -53,7 +62,18 @@ class ThermalController:
         # Initialize actuators with inverted option
         self.heater = PWMController(config.PWM_HEATER, inverted=config.PWM_HEATER_INVERTED)
         self.fan = PWMController(config.PWM_FAN, inverted=config.PWM_FAN_INVERTED)
-        self.cpu_fan = GPIOController(cpu_fan_gpio) if cpu_fan_gpio else None
+        # CPU fan and LED dimming are resolved in setup() (needs sysfs)
+        self.cpu_fan_gpio = cpu_fan_gpio
+        self.cpu_fan_pwm_gpio = cpu_fan_pwm_gpio
+        self.cpu_fan = None
+        self.cpu_fan_mode = None  # 'pwm', 'gpio' or None
+        self.cpu_fan_full_temp = cpu_fan_full_temp
+        self._cpu_fan_kick_until = 0.0
+        self.last_cpu_fan_pwm = 0.0
+        self.led_dim_gpio = led_dim_gpio
+        self.led = None
+        self.led_brightness = max(0.0, min(100.0, float(led_brightness)))
+        self.last_led_pwm = None
         self.cpu_fan_threshold = cpu_fan_threshold
         self.body_fan_threshold = body_fan_threshold
         
@@ -66,7 +86,7 @@ class ThermalController:
         self.cpu_sensor = CPUSensor()
         self.fan_override = None  # Manual fan control override
         self.heater_override = None  # Manual heater control override
-        self.cpu_fan_override = None  # Manual CPU fan control override (True/False)
+        self.cpu_fan_override = None  # Manual CPU fan control override (0-100 %, on/off mode: 0 or 100)
         self.board_variant = None  # BOARD_VARIANT from /amasc01.env
         
         # Failsafe state tracking
@@ -84,13 +104,11 @@ class ThermalController:
         # Set outputs to failsafe values
         self.heater.set_duty_cycle(config.FAILSAFE_HEATER_PWM)
         self.fan.set_duty_cycle(config.FAILSAFE_FAN_PWM)
-        if self.cpu_fan:
-            self.cpu_fan.set_state(config.FAILSAFE_CPU_FAN_STATE)
-        
+        self.set_cpu_fan(self.failsafe_cpu_fan_pwm())
+
         self.last_heater_pwm = config.FAILSAFE_HEATER_PWM
         self.last_fan_pwm = config.FAILSAFE_FAN_PWM
-        self.last_cpu_fan_state = config.FAILSAFE_CPU_FAN_STATE
-        
+
         logger.info(f"Failsafe: Heater={config.FAILSAFE_HEATER_PWM}%, "
                    f"Fan={config.FAILSAFE_FAN_PWM}%, "
                    f"CPU_Fan={'ON' if config.FAILSAFE_CPU_FAN_STATE else 'OFF'}")
@@ -135,6 +153,12 @@ class ThermalController:
             "heater_override": self.heater_override,
             "cpu_fan_override": self.cpu_fan_override,
             "cpu_fan_present": self.cpu_fan is not None,
+            "cpu_fan_pwm": self.last_cpu_fan_pwm,
+            "cpu_fan_mode": self.cpu_fan_mode,
+            "cpu_fan_full_temp": self.cpu_fan_full_temp,
+            "led_dim_present": self.led is not None,
+            "led_brightness": self.led_brightness if self.led is not None else None,
+            "led_pwm": self.last_led_pwm,
             "board_variant": self.board_variant,
             "pwm_heater": self.heater.channel,
             "pwm_fan": self.fan.channel,
@@ -171,6 +195,104 @@ class ThermalController:
         config.COOLING_TEMP_MAX = float(temp)
         logger.info(f"Cooling max temperature changed to {config.COOLING_TEMP_MAX}°C")
 
+    def failsafe_cpu_fan_pwm(self):
+        if self.cpu_fan_mode == 'pwm':
+            return config.FAILSAFE_CPU_FAN_PWM
+        return 100.0 if config.FAILSAFE_CPU_FAN_STATE else 0.0
+
+    def cpu_fan_auto_pwm(self, cpu_temp):
+        """Automatic CPU fan speed (%) from CPU temperature.
+
+        The fan starts at threshold + 10 % and stops below threshold - 10 %
+        (hysteresis). While running in PWM mode the speed rises linearly from
+        CPU_FAN_MIN_PWM at the stop temperature to 100 % at cpu_fan_full_temp;
+        in on/off mode it runs at 100 %.
+        """
+        if self.cpu_fan_state:
+            if cpu_temp is None or cpu_temp < self.cpu_fan_off_threshold:
+                self.cpu_fan_state = False
+        elif cpu_temp is not None and cpu_temp >= self.cpu_fan_on_threshold:
+            self.cpu_fan_state = True
+
+        if not self.cpu_fan_state:
+            return 0.0
+        if self.cpu_fan_mode != 'pwm':
+            return 100.0
+        span = self.cpu_fan_full_temp - self.cpu_fan_off_threshold
+        if span <= 0:
+            return 100.0
+        ratio = max(0.0, min(1.0, (cpu_temp - self.cpu_fan_off_threshold) / span))
+        return config.CPU_FAN_MIN_PWM + ratio * (100.0 - config.CPU_FAN_MIN_PWM)
+
+    def set_cpu_fan(self, percent):
+        """Drive the CPU fan (0-100 %). On/off mode switches on for any value > 0.
+
+        A fan starting from standstill at a low duty cycle may not spin up, so in
+        PWM mode it gets 100 % for CPU_FAN_KICK_TIME first.
+        """
+        percent = max(0.0, min(100.0, float(percent)))
+        if self.cpu_fan_mode == 'pwm':
+            now = time.monotonic()
+            if 0.0 < percent < 100.0 and self.last_cpu_fan_pwm == 0.0:
+                self._cpu_fan_kick_until = now + config.CPU_FAN_KICK_TIME
+            output = 100.0 if (percent > 0.0 and now < self._cpu_fan_kick_until) else percent
+            self.cpu_fan.set_duty_cycle(output)
+        elif self.cpu_fan_mode == 'gpio':
+            self.cpu_fan.set_state(percent > 0.0)
+            percent = 100.0 if percent > 0.0 else 0.0
+        else:
+            return
+        self.last_cpu_fan_pwm = percent
+        self.last_cpu_fan_state = percent > 0.0
+
+    def set_led_brightness(self, percent):
+        """Set LED brightness (0-100 %, perceived), applied immediately"""
+        self.led_brightness = max(0.0, min(100.0, float(percent)))
+        if self.led is None:
+            return False
+        duty = 100.0 * (self.led_brightness / 100.0) ** config.LED_GAMMA
+        if not self.led.set_duty_cycle(duty):
+            return False
+        self.last_led_pwm = duty
+        logger.info(f"LED brightness {self.led_brightness:g}% (duty {duty:.2f}%)")
+        return True
+
+    def _setup_cpu_fan(self):
+        """Pick the CPU fan driver: pwm-gpio chip if present, else sysfs GPIO on/off"""
+        if self.cpu_fan_pwm_gpio is not None:
+            chip = find_pwmchip(self.cpu_fan_pwm_gpio)
+            if chip is not None:
+                self.cpu_fan = PWMController(0, chip=chip)
+                self.cpu_fan_mode = 'pwm'
+                logger.info(f"CPU fan: software PWM on GPIO{self.cpu_fan_pwm_gpio} ({chip.name})")
+                return self.cpu_fan.setup()
+            logger.warning(f"CPU fan: no pwm-gpio chip for GPIO{self.cpu_fan_pwm_gpio} "
+                           f"(dtoverlay=pwm-gpio,gpio={self.cpu_fan_pwm_gpio} not loaded - reboot needed?)")
+        if self.cpu_fan_gpio:
+            self.cpu_fan = GPIOController(self.cpu_fan_gpio)
+            self.cpu_fan_mode = 'gpio'
+            logger.info(f"CPU fan: on/off on sysfs GPIO{self.cpu_fan_gpio}")
+            return self.cpu_fan.setup()
+        logger.info("CPU fan: not configured")
+        return True
+
+    def _setup_led(self):
+        """LED dimming via pwm-gpio; failures are not fatal"""
+        if self.led_dim_gpio is None:
+            return
+        chip = find_pwmchip(self.led_dim_gpio)
+        if chip is None:
+            logger.warning(f"LED dimming: no pwm-gpio chip for GPIO{self.led_dim_gpio} "
+                           f"(dtoverlay=pwm-gpio,gpio={self.led_dim_gpio} not loaded - reboot needed?)")
+            return
+        led = PWMController(0, chip=chip, period_ns=config.LED_PWM_PERIOD_NS)
+        if not led.setup():
+            logger.warning("LED dimming: PWM setup failed, LEDs stay at full brightness")
+            return
+        self.led = led
+        logger.info(f"LED dimming: software PWM on GPIO{self.led_dim_gpio} ({chip.name})")
+        self.set_led_brightness(self.led_brightness)
+
     def setup(self):
         """Initialize all components"""
         logger.info("Initializing thermal control system...")
@@ -192,9 +314,8 @@ class ThermalController:
         heater_ok = self.heater.setup()
         fan_ok = self.fan.setup()
         
-        cpu_fan_ok = True
-        if self.cpu_fan:
-            cpu_fan_ok = self.cpu_fan.setup()
+        cpu_fan_ok = self._setup_cpu_fan()
+        self._setup_led()
 
         if not (heater_ok and fan_ok and cpu_fan_ok):
             logger.error("Failed to initialize actuators - cannot continue")
@@ -215,6 +336,8 @@ class ThermalController:
         self.fan.disable()
         if self.cpu_fan:
             self.cpu_fan.disable()
+        # LED dimming is left as it is: the LEDs keep their brightness until the
+        # service sets it again (a disabled pwm-gpio output would switch them off).
         self.dome.close()
         self.body.close()
         self.envi.close()
@@ -313,42 +436,24 @@ class ThermalController:
                     self.fan.set_duty_cycle(fan_pwm)
                     self.last_fan_pwm = fan_pwm
 
-                    # Control CPU fan with hysteresis (10% deadband) - based on CPU temp only
+                    # CPU fan - based on CPU temperature only
+                    cpu_temp_str = f"{cpu_temp:.2f}°C" if cpu_temp is not None else "N/A"
                     if self.cpu_fan:
-                        # Apply hysteresis logic
-                        if self.cpu_fan_state:
-                            # Fan is ON - turn OFF if CPU temp drops below lower threshold
-                            if cpu_temp is None or cpu_temp < self.cpu_fan_off_threshold:
-                                self.cpu_fan_state = False
-                        else:
-                            # Fan is OFF - turn ON if CPU temp exceeds upper threshold
-                            if cpu_temp is not None and cpu_temp >= self.cpu_fan_on_threshold:
-                                self.cpu_fan_state = True
-                        
+                        cpu_fan_pwm = self.cpu_fan_auto_pwm(cpu_temp)
                         if self.cpu_fan_override is not None:
-                            cpu_fan_on = self.cpu_fan_override
-                        else:
-                            cpu_fan_on = self.cpu_fan_state
-
-                        self.cpu_fan.set_state(cpu_fan_on)
-                        self.last_cpu_fan_state = cpu_fan_on
-                        
-                        # Log with reason why fan is on
-                        cpu_temp_str = f"{cpu_temp:.2f}°C" if cpu_temp is not None else "N/A"
+                            cpu_fan_pwm = self.cpu_fan_override
+                        self.set_cpu_fan(cpu_fan_pwm)
                         logger.info(
                             f"BODY: {body_temp:.2f}°C | CPU: {cpu_temp_str} | "
-                            f"Fan: {fan_pwm:.1f}% | CPU Fan: {'ON' if cpu_fan_on else 'OFF'}"
+                            f"Fan: {fan_pwm:.1f}% | CPU Fan: {self.last_cpu_fan_pwm:.0f}%"
                         )
                     else:
-                        cpu_temp_str = f"{cpu_temp:.2f}°C" if cpu_temp is not None else "N/A"
                         logger.info(f"BODY: {body_temp:.2f}°C | CPU: {cpu_temp_str} | Fan: {fan_pwm:.1f}%")
                 else:
                     # If BODY sensor unavailable, use failsafe fan value
                     self.fan.set_duty_cycle(config.FAILSAFE_FAN_PWM)
                     self.last_fan_pwm = config.FAILSAFE_FAN_PWM
-                    if self.cpu_fan:
-                        self.cpu_fan.set_state(config.FAILSAFE_CPU_FAN_STATE)
-                        self.last_cpu_fan_state = config.FAILSAFE_CPU_FAN_STATE
+                    self.set_cpu_fan(self.failsafe_cpu_fan_pwm())
                     logger.warning(f"Fan set to failsafe {config.FAILSAFE_FAN_PWM}% (BODY unavailable)")
 
                 # Save status to file

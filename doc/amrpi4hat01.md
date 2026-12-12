@@ -5,8 +5,14 @@ network cable (PoE), switches the dome heater and the fans, measures the conditi
 time when the camera has no internet connection. A small second board, AMHATLED01, carries the status LEDs, the
 outside air sensor and the fan.
 
-This page describes revision **AMRPI4HAT01D**. Schematic, PCB and manufacturing data are in the
-[AMRPI4HAT01 repository](https://github.com/roman-dvorak/AMRPI4HAT01/tree/AMRPI4HAT01D).
+This page describes revisions **AMRPI4HAT01D** and **AMRPI4HAT01E**. Schematic, PCB and manufacturing data are in the
+AMRPI4HAT01 repository ([D](https://github.com/roman-dvorak/AMRPI4HAT01/tree/AMRPI4HAT01D),
+[E](https://github.com/roman-dvorak/AMRPI4HAT01/tree/AMRPI4HAT01E)).
+
+| Revision | Difference |
+|---|---|
+| AMRPI4HAT01D | – |
+| AMRPI4HAT01E | LED dimming: GPIO17 is connected to the dimming input of AMHATLED01 (J8 pin 7) |
 
 ## What the board does
 
@@ -16,18 +22,24 @@ This page describes revision **AMRPI4HAT01D**. Schematic, PCB and manufacturing 
 | **Dome heater and fans** | the thermal control software switches the heater, the body fan and the CPU fan, see [thermal control](thermal-control.md) |
 | **BODY sensor** | temperature, humidity and pressure inside the camera body |
 | **Real-time clock** | the camera keeps the correct time after a power cut, even without network |
-| **Status LEDs** | POWER, NETWORK and STORAGE on the [AMHATLED01](#amhatled01-led-and-sensor-board) board |
+| **Status LEDs** | POWER, NETWORK and STORAGE on the [AMHATLED01](#amhatled01-led-and-sensor-board) board, dimmable on AMRPI4HAT01E |
 | **ENVI sensor** | temperature and humidity of the air entering the camera |
 | **Extra sensor connector** | a place for an additional I²C sensor |
 
 ## Board revision in software
 
-The software has to know the board revision, otherwise the heater and the body fan may be swapped. The revision is
-printed on the board (`AMRPI4HAT01D`) and is set in `/amasc01.env`:
+The software has to know the board revision, otherwise the heater and the body fan may be swapped and LED dimming
+stays off. The revision is printed on the board (e.g. `AMRPI4HAT01E`) and is set in `/amasc01.env`:
 
 ```ini
-BOARD_VARIANT=AMRPI4HAT01D
+BOARD_VARIANT=AMRPI4HAT01E
 ```
+
+| `BOARD_VARIANT` | Heater / body fan | LED dimming |
+|---|---|---|
+| `AMRPI4HAT01A`, `B`, `C` | PWM0 / PWM1 | no |
+| `AMRPI4HAT01D` | PWM1 / PWM0 | no |
+| `AMRPI4HAT01E` | PWM1 / PWM0 | yes (GPIO17) |
 
 After changing it restart the service:
 
@@ -45,7 +57,7 @@ The heater and the fans are plugged into three 2-pin headers. Pin 1 (marked `+`)
 | Header | Connect | Controlled by the software |
 |---|---|---|
 | J5 | **dome heater** | power 0–100 %, keeps the dome at the target temperature |
-| J6 | **CPU fan** | on/off by CPU temperature |
+| J6 | **CPU fan** | speed 30–100 % by CPU temperature |
 | J7 | **body fan** | speed 0–100 % by the temperature inside the camera |
 
 The fan on AMHATLED01 always runs together with the body fan. All outputs stay off while the camera boots, until the
@@ -83,8 +95,21 @@ The STORAGE LED is `/sys/class/leds/sdact`.
 
 #### Dimming
 
-AMHATLED01 can switch off or dim all LEDs, e.g. so that they do not shine at night. This is not implemented yet, so
-the LEDs always run at full brightness.
+On **AMRPI4HAT01E** the brightness of all three LEDs can be reduced or the LEDs switched off, e.g. so that they do not
+shine at night. The thermal control service drives the dimming input with a 500 Hz PWM signal; the brightness is set
+in `/amasc01.env` (persistent) or with the CLI (until the service restarts):
+
+```ini
+LED_BRIGHTNESS=20
+```
+
+```bash
+thermal-control-cli led-brightness 20   # 0 = off, 100 = full
+```
+
+The value is perceived brightness, the duty cycle is gamma-corrected (2.2). The NETWORK and STORAGE LEDs keep blinking
+at the reduced brightness. On AMRPI4HAT01D and older the dimming input is not connected and the LEDs always run at
+full brightness.
 
 ### ENVI sensor
 
@@ -157,7 +182,7 @@ The sensor is powered from 5 V, but its I²C lines must work with 3.3 V logic.
 | 4 | I²C SDA |
 | 5 | I²C SCL |
 | 6 | GND |
-| 7 | LED dimming (not connected on AMRPI4HAT01D) |
+| 7 | LED dimming – GPIO17 on AMRPI4HAT01E, not connected on AMRPI4HAT01D |
 | 8 | 12 V for the fan |
 
 ## Technical reference
@@ -167,9 +192,10 @@ The sensor is powered from 5 V, but its I²C lines must work with 3.3 V logic.
 | GPIO | Header pin | Function |
 |---|---|---|
 | GPIO2 / GPIO3 | 3 / 5 | I²C bus 1 (SDA / SCL) |
-| GPIO6 | 31 | CPU fan (sysfs GPIO `518`, `CPU_FAN_GPIO`) |
+| GPIO6 | 31 | CPU fan – software PWM (`dtoverlay=pwm-gpio,gpio=6`); on/off fallback sysfs GPIO `518` |
 | GPIO12 | 32 | PWM0 – body fan |
 | GPIO13 | 33 | PWM1 – heater |
+| GPIO17 | 11 | LED dimming – software PWM (`dtoverlay=pwm-gpio,gpio=17`), AMRPI4HAT01E only |
 | GPIO22 | 15 | STORAGE LED |
 | GPIO27 | 13 | NETWORK LED |
 | ID_SD / ID_SC | 27 / 28 | HAT ID EEPROM (not populated) |
@@ -187,7 +213,10 @@ The sensor is powered from 5 V, but its I²C lines must work with 3.3 V logic.
 
 - Power: PoE module (SDaPo DP1435) → +12 V → step-down converter (TPS563257) → 5 V for the Raspberry Pi.
 - Heater and fans are switched on the low side by N-MOSFETs; pull-downs keep them off until the software takes over.
-  PWM runs at 50 Hz.
+  PWM runs at 50 Hz (heater and body fan: SoC hardware PWM, CPU fan: kernel `pwm-gpio` software PWM).
+- LED dimming (AMHATLED01): an N-MOSFET switches the common cathode of the LEDs; a 10 kΩ pull-up to 3.3 V keeps the
+  LEDs on when the input is not driven (AMRPI4HAT01D, or before the service starts). Jumper JP1 on AMHATLED01 bypasses
+  the MOSFET (LEDs always at full brightness).
 - The 12 V fan supply for AMHATLED01 is switched on the high side and follows J7.
 - I²C bus 1 has 3.9 kΩ pull-ups to 3.3 V.
 - The HAT ID EEPROM (CAT24C256) is **not populated up to and including revision D**, so the Raspberry Pi does not

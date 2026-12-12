@@ -51,6 +51,16 @@ def format_board(status):
     return f"{variant} (heater PWM{status['pwm_heater']}, fan PWM{status['pwm_fan']})"
 
 
+def format_cpu_fan(status):
+    """CPU fan output: speed in PWM mode, ON/OFF otherwise"""
+    mode = status.get('cpu_fan_mode')
+    if mode is None and 'cpu_fan_mode' in status:
+        return "not configured"
+    if mode == 'pwm':
+        return f"{status.get('cpu_fan_pwm', 0):.0f}%"
+    return 'ON' if status.get('cpu_fan_state') else 'OFF'
+
+
 def cmd_status(args):
     """Get system status"""
     if args.from_file:
@@ -101,11 +111,16 @@ def cmd_status(args):
     # CPU Section
     print("\n[CPU - Compute Module]")
     print(f"  Temperature:    {fmt(status.get('cpu_temp'))}°C")
-    print(f"  CPU Fan:        {'ON' if status.get('cpu_fan_state') else 'OFF'}", end="")
+    print(f"  CPU Fan:        {format_cpu_fan(status)}", end="")
     if status.get('cpu_fan_override') is not None:
-        print(" (MANUAL)")
+        print(f" (MANUAL: {fmt(status['cpu_fan_override'])}%)")
     else:
         print(" (AUTO)")
+
+    # LED Section
+    if status.get('led_dim_present'):
+        print("\n[LED - AMHATLED01]")
+        print(f"  Brightness:     {status.get('led_brightness', 0):.0f}% (PWM {status.get('led_pwm') or 0:.1f}%)")
     
     # ENVI Section
     print("\n[ENVI - Environment Sensor]")
@@ -117,7 +132,11 @@ def cmd_status(args):
     print("\n[Control Parameters]")
     print(f"  Target Temp:    {fmt(status.get('target_temp'))}°C (DOME)")
     print(f"  Cooling Range:  {fmt(status.get('cooling_min'))}°C - {fmt(status.get('cooling_max'))}°C (BODY)")
-    print(f"  CPU Fan Thresh: {fmt(status.get('cpu_fan_threshold'))}°C")
+    print(f"  CPU Fan Thresh: {fmt(status.get('cpu_fan_threshold'))}°C", end="")
+    if status.get('cpu_fan_mode') == 'pwm':
+        print(f" (100% at {fmt(status.get('cpu_fan_full_temp'))}°C)")
+    else:
+        print()
     print(f"  Body Fan Thresh:{fmt(status.get('body_fan_threshold'))}°C")
     print(f"  Error Count:    {status.get('error_count', 0)}")
     
@@ -185,13 +204,40 @@ def cmd_fan_auto(args):
         print("Fan returned to automatic control")
 
 
+def parse_cpu_fan_value(value):
+    """'on' / 'off' / percentage -> percent"""
+    value = value.strip().lower()
+    if value == "on":
+        return 100.0
+    if value == "off":
+        return 0.0
+    try:
+        percent = float(value.rstrip("%"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{value}' is not on, off or 0-100")
+    if not 0.0 <= percent <= 100.0:
+        raise argparse.ArgumentTypeError(f"{percent:g} is not within 0-100")
+    return percent
+
+
 def cmd_cpu_fan_override(args):
-    """Override CPU fan state"""
-    response = send_command({"command": "cpu-fan-override", "state": args.state == "on"})
+    """Override CPU fan speed"""
+    response = send_command({"command": "cpu-fan-override", "percent": args.value})
+    if "error" in response:
+        print(f"Error: {response['error']}")
+    elif response.get('cpu_fan_mode') == 'gpio':
+        print(f"CPU fan manually set to {'ON' if response['cpu_fan_override'] else 'OFF'} (on/off only)")
+    else:
+        print(f"CPU fan manually set to {response['cpu_fan_override']:g}%")
+
+
+def cmd_led_brightness(args):
+    """Set LED brightness"""
+    response = send_command({"command": "led-brightness", "percent": args.percent})
     if "error" in response:
         print(f"Error: {response['error']}")
     else:
-        print(f"CPU fan manually set to {'ON' if response['cpu_fan_override'] else 'OFF'}")
+        print(f"LED brightness set to {response['led_brightness']:g}%")
 
 
 def cmd_cpu_fan_auto(args):
@@ -240,6 +286,7 @@ class HardwareTest:
     def __init__(self, args):
         self.args = args
         self.results = []  # (name, "PASS"/"FAIL"/"SKIP", detail)
+        self.led_brightness = None  # brightness to restore after the LED test
 
     def result(self, name, state, detail=""):
         self.results.append((name, state, detail))
@@ -290,10 +337,32 @@ class HardwareTest:
                 send_command({"command": command})
             except SystemExit:
                 pass
+        if self.led_brightness is not None:
+            try:
+                send_command({"command": "led-brightness", "percent": self.led_brightness})
+            except SystemExit:
+                pass
+
+    # ------------------------------------------------------------------
+    def test_leds(self):
+        print("\n[2/4] LED dimming")
+        status = self.status()
+        if not status.get("led_dim_present"):
+            self.result("LED dimming", "SKIP", "not available on this board (AMRPI4HAT01E only)")
+            return
+        self.led_brightness = status.get("led_brightness")
+        for percent in (100, 30, 5, 0):
+            self.command({"command": "led-brightness", "percent": percent})
+            print(f"    LEDs {percent:3d}%")
+            time.sleep(self.args.fan_step_time)
+        if self.ask("Did the POWER LED dim step by step and then go off?"):
+            self.result("LED dimming", "PASS")
+        else:
+            self.result("LED dimming", "FAIL", "LEDs did not dim")
 
     # ------------------------------------------------------------------
     def test_fans(self):
-        print("\n[1/3] Fans")
+        print("\n[1/4] Fans")
         status = self.status()
         if status.get("failsafe_mode") or not status.get("body_available"):
             # The daemon ignores manual fan control without BODY sensor
@@ -304,25 +373,40 @@ class HardwareTest:
         print("  Stopping all fans...")
         self.command({"command": "fan-override", "percent": 0})
         if cpu_fan:
-            self.command({"command": "cpu-fan-override", "state": False})
+            self.command({"command": "cpu-fan-override", "percent": 0})
         time.sleep(self.args.fan_step_time)
         if self.ask("Are all fans stopped?"):
             self.result("Fans off", "PASS")
         else:
             self.result("Fans off", "FAIL", "fan running at 0%")
 
-        if cpu_fan:
+        if cpu_fan and status.get("cpu_fan_mode") == "pwm":
+            print("  Ramping CPU fan up...")
+            applied = True
+            for percent in (30, 50, 75, 100):
+                self.command({"command": "cpu-fan-override", "percent": percent})
+                applied &= self.wait_applied("cpu_fan_pwm", percent)
+                print(f"    CPU fan {percent:3d}%")
+                time.sleep(self.args.fan_step_time)
+            if not applied:
+                self.result("CPU fan", "FAIL", "daemon did not apply CPU fan PWM")
+            elif self.ask("Did the CPU fan start at 30 % and gradually speed up?"):
+                self.result("CPU fan", "PASS")
+            else:
+                self.result("CPU fan", "FAIL", "did not start or did not speed up")
+            self.command({"command": "cpu-fan-override", "percent": 0})
+        elif cpu_fan:
             print("  Turning CPU fan ON...")
-            self.command({"command": "cpu-fan-override", "state": True})
+            self.command({"command": "cpu-fan-override", "percent": 100})
             if not self.wait_applied("cpu_fan_state", True):
                 self.result("CPU fan", "FAIL", "daemon did not apply CPU fan state")
             elif self.ask("Is the CPU fan spinning?"):
                 self.result("CPU fan", "PASS")
             else:
                 self.result("CPU fan", "FAIL", "not spinning")
-            self.command({"command": "cpu-fan-override", "state": False})
+            self.command({"command": "cpu-fan-override", "percent": 0})
         else:
-            self.result("CPU fan", "SKIP", "CPU_FAN_GPIO not configured")
+            self.result("CPU fan", "SKIP", "CPU fan not configured")
 
         print("  Ramping BODY fan up...")
         applied = True
@@ -345,7 +429,7 @@ class HardwareTest:
 
     # ------------------------------------------------------------------
     def test_sensors(self):
-        print("\n[2/3] Sensors")
+        print("\n[3/4] Sensors")
         status = self.status()
 
         for name in ("dome", "body", "envi", "cpu"):
@@ -375,7 +459,7 @@ class HardwareTest:
     # ------------------------------------------------------------------
     def test_heater(self):
         args = self.args
-        print("\n[3/3] Heater")
+        print("\n[4/4] Heater")
         status = self.status()
         start_temp = status.get("dome_temp")
         if not status.get("dome_available") or start_temp is None or status.get("failsafe_mode"):
@@ -440,6 +524,8 @@ class HardwareTest:
         try:
             if not self.args.skip_fans:
                 self.test_fans()
+            if not self.args.skip_leds:
+                self.test_leds()
             if not self.args.skip_sensors:
                 self.test_sensors()
             if not self.args.skip_heater:
@@ -490,8 +576,8 @@ def main():
 
     # Set cooling range
     cooling_parser = subparsers.add_parser('set-cooling', help='Set cooling temperature range')
-    cooling_parser.add_argument('--min', type=float, help='Minimum temperature for 0% fan')
-    cooling_parser.add_argument('--max', type=float, help='Maximum temperature for 100% fan')
+    cooling_parser.add_argument('--min', type=float, help='Minimum temperature for 0%% fan')
+    cooling_parser.add_argument('--max', type=float, help='Maximum temperature for 100%% fan')
     cooling_parser.set_defaults(func=cmd_set_cooling)
 
     # Heater override
@@ -513,22 +599,33 @@ def main():
     fan_auto_parser.set_defaults(func=cmd_fan_auto)
 
     # CPU fan override
-    cpu_fan_override_parser = subparsers.add_parser('cpu-fan-override', help='Manually switch CPU fan on/off')
-    cpu_fan_override_parser.add_argument('state', choices=['on', 'off'], help='CPU fan state')
+    cpu_fan_override_parser = subparsers.add_parser(
+        'cpu-fan-override', help='Manually set CPU fan speed (on, off or 0-100)')
+    cpu_fan_override_parser.add_argument(
+        'value', type=parse_cpu_fan_value,
+        help='on, off or speed in %% (on/off-only fan: any value > 0 = on)')
     cpu_fan_override_parser.set_defaults(func=cmd_cpu_fan_override)
 
     # CPU fan auto
     cpu_fan_auto_parser = subparsers.add_parser('cpu-fan-auto', help='Return CPU fan to automatic control')
     cpu_fan_auto_parser.set_defaults(func=cmd_cpu_fan_auto)
 
+    # LED brightness
+    led_parser = subparsers.add_parser('led-brightness',
+                                       help='Set LED brightness on AMHATLED01 (AMRPI4HAT01E)')
+    led_parser.add_argument('percent', type=float, help='Brightness percentage (0-100), 0 = off')
+    led_parser.set_defaults(func=cmd_led_brightness)
+
     # Hardware test
     test_parser = subparsers.add_parser(
-        'test', help='Interactive hardware test (fans, sensors, heater)',
+        'test', help='Interactive hardware test (fans, LEDs, sensors, heater)',
         description='Interactive hardware test: spins up fans and asks for confirmation, '
+                    'dims the LEDs (AMRPI4HAT01E), '
                     'checks all sensor values, then heats the DOME and measures the time '
                     'needed for the temperature rise. All outputs are returned to automatic '
                     'control at the end. Exit code is 0 when all checks pass.')
     test_parser.add_argument('--skip-fans', action='store_true', help='Skip fan test')
+    test_parser.add_argument('--skip-leds', action='store_true', help='Skip LED dimming test')
     test_parser.add_argument('--skip-sensors', action='store_true', help='Skip sensor check')
     test_parser.add_argument('--skip-heater', action='store_true', help='Skip heater test')
     test_parser.add_argument('--fan-step-time', type=float, default=3.0, metavar='S',

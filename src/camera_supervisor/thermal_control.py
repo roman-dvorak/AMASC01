@@ -12,8 +12,24 @@ import os
 
 from thermal import (
     ThermalController, SocketServer,
-    TARGET_TEMP, COOLING_TEMP_MIN, COOLING_TEMP_MAX, CPU_FAN_THRESHOLD, BODY_FAN_THRESHOLD
+    TARGET_TEMP, COOLING_TEMP_MIN, COOLING_TEMP_MAX, CPU_FAN_THRESHOLD, BODY_FAN_THRESHOLD,
+    CPU_FAN_FULL_TEMP, CPU_FAN_PWM_GPIO, LED_BRIGHTNESS, LED_DIM_GPIO,
+    PWM_SWAPPED_VARIANTS, LED_DIM_VARIANTS,
 )
+
+
+def optional_gpio(value):
+    """GPIO number, or None for '', 'none', 'off'"""
+    if value is None or str(value).strip().lower() in ('', 'none', 'off'):
+        return None
+    return int(value)
+
+
+def percent(value):
+    fvalue = float(value)
+    if not 0.0 <= fvalue <= 100.0:
+        raise argparse.ArgumentTypeError(f"{fvalue} is not within 0-100")
+    return fvalue
 
 # Logging setup
 logger = logging.getLogger(__name__)
@@ -69,7 +85,33 @@ def parse_arguments():
         type=int,
         default=int(os.getenv('CPU_FAN_GPIO', '0')) if os.getenv('CPU_FAN_GPIO') else None,
         metavar='PIN',
-        help='GPIO pin number for CPU fan control (e.g., 518)'
+        help='sysfs GPIO number for on/off CPU fan control (e.g., 518); '
+             'used only when the pwm-gpio chip of --cpu-fan-pwm-gpio is not present'
+    )
+
+    parser.add_argument(
+        '--cpu-fan-pwm-gpio',
+        type=optional_gpio,
+        default=optional_gpio(os.getenv('CPU_FAN_PWM_GPIO', CPU_FAN_PWM_GPIO)),
+        metavar='GPIO',
+        help=f'GPIO of the pwm-gpio overlay driving the CPU fan, "none" to disable '
+             f'(default: {CPU_FAN_PWM_GPIO})'
+    )
+
+    parser.add_argument(
+        '--cpu-fan-full-temp',
+        type=float,
+        default=float(os.getenv('CPU_FAN_FULL_TEMP', CPU_FAN_FULL_TEMP)),
+        metavar='TEMP',
+        help=f'CPU temperature for 100%% CPU fan speed, PWM mode (default: {CPU_FAN_FULL_TEMP}°C)'
+    )
+
+    parser.add_argument(
+        '--led-brightness',
+        type=percent,
+        default=percent(os.getenv('LED_BRIGHTNESS', LED_BRIGHTNESS)),
+        metavar='PCT',
+        help=f'LED brightness 0-100%% on boards with LED dimming (default: {LED_BRIGHTNESS:g}%%)'
     )
     
     parser.add_argument(
@@ -173,22 +215,31 @@ def main():
     board_variant = os.getenv("BOARD_VARIANT", "").upper()
     if board_variant:
         logger.info(f"Board variant: {board_variant}")
-    if board_variant == "AMRPI4HAT01D":
+    if board_variant in PWM_SWAPPED_VARIANTS:
         config.PWM_HEATER, config.PWM_FAN = config.PWM_FAN, config.PWM_HEATER
-        logger.info(f"AMRPI4HAT01D: PWM channels swapped (heater={config.PWM_HEATER}, fan={config.PWM_FAN})")
+        logger.info(f"{board_variant}: PWM channels swapped (heater={config.PWM_HEATER}, fan={config.PWM_FAN})")
+    led_dim_gpio = LED_DIM_GPIO if board_variant in LED_DIM_VARIANTS else None
     
     logger.info("=== AllSky Camera Thermal Control System ===")
     logger.info(f"Target temperature: {config.TARGET_TEMP}°C")
     logger.info(f"Cooling range: {config.COOLING_TEMP_MIN}-{config.COOLING_TEMP_MAX}°C")
-    if args.cpu_fan_gpio:
-        logger.info(f"CPU fan: GPIO{args.cpu_fan_gpio} (threshold: {args.cpu_fan_threshold}°C)")
-    
-    logger.warning(f"START: target={config.TARGET_TEMP}°C cooling={config.COOLING_TEMP_MIN}-{config.COOLING_TEMP_MAX}°C cpu_fan_gpio={args.cpu_fan_gpio} cpu_threshold={args.cpu_fan_threshold}°C body_threshold={args.body_fan_threshold}°C")
-    
+    logger.info(f"CPU fan: threshold {args.cpu_fan_threshold}°C, full speed {args.cpu_fan_full_temp}°C")
+
+    logger.warning(f"START: variant={board_variant or 'unset'} target={config.TARGET_TEMP}°C "
+                   f"cooling={config.COOLING_TEMP_MIN}-{config.COOLING_TEMP_MAX}°C "
+                   f"cpu_fan_pwm_gpio={args.cpu_fan_pwm_gpio} cpu_fan_gpio={args.cpu_fan_gpio} "
+                   f"cpu_threshold={args.cpu_fan_threshold}°C cpu_full={args.cpu_fan_full_temp}°C "
+                   f"body_threshold={args.body_fan_threshold}°C "
+                   f"led_dim_gpio={led_dim_gpio} led_brightness={args.led_brightness:g}%")
+
     controller = ThermalController(
         cpu_fan_gpio=args.cpu_fan_gpio,
         cpu_fan_threshold=args.cpu_fan_threshold,
-        body_fan_threshold=args.body_fan_threshold
+        body_fan_threshold=args.body_fan_threshold,
+        cpu_fan_pwm_gpio=args.cpu_fan_pwm_gpio,
+        cpu_fan_full_temp=args.cpu_fan_full_temp,
+        led_dim_gpio=led_dim_gpio,
+        led_brightness=args.led_brightness,
     )
     
     controller.board_variant = board_variant or None

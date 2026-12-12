@@ -17,7 +17,8 @@ This page is for development: code layout, running from a git checkout and the s
   - `config.py` – default configuration (I²C buses and addresses, sensor types, PWM channels, PID gains, limits,
     failsafe values, socket and status paths).
   - `sensors.py` – drivers for SHT31, SHT40, BME280 and the CPU temperature.
-  - `controllers.py` – sysfs PWM and GPIO outputs, PID controller.
+  - `controllers.py` – sysfs PWM (hardware and `pwm-gpio`, chip lookup by device tree) and GPIO outputs, PID
+    controller.
   - `thermal_controller.py` – main control loop, failsafe handling, dew point, status.
   - `socket_server.py` – Unix socket server for CLI commands.
 - `thermal_control.py` – daemon entrypoint: command line / environment, logging, board variant, starts the
@@ -32,10 +33,24 @@ This page is for development: code layout, running from a git checkout and the s
 
 ## Architecture
 
-`thermal_control.py` reads the configuration, applies the board variant (`AMRPI4HAT01D` swaps `PWM_HEATER` and
-`PWM_FAN`) and creates a `ThermalController`. `ThermalController.run()` reads all sensors once per second, drives the
-heater (PID on DOME), the body fan (linear on BODY) and the CPU fan (hysteresis on CPU temperature), handles sensor
-failures and writes the status JSON. `SocketServer` runs in a background thread and changes the controller state
+`thermal_control.py` reads the configuration, applies the board variant (`PWM_SWAPPED_VARIANTS` – `AMRPI4HAT01D`
+and `AMRPI4HAT01E` – swap `PWM_HEATER` and `PWM_FAN`; `LED_DIM_VARIANTS` – `AMRPI4HAT01E` – enable LED dimming) and
+creates a `ThermalController`. `ThermalController.run()` reads all sensors once per second, drives the heater (PID on
+DOME), the body fan (linear on BODY) and the CPU fan (curve with hysteresis on CPU temperature), handles sensor
+failures and writes the status JSON.
+
+### PWM outputs
+
+| Output | Driver | Period | sysfs chip |
+|---|---|---|---|
+| heater, body fan | SoC hardware PWM (`pwm-2chan`, GPIO12/13) | 20 ms | first chip that is not a `pwm-gpio` |
+| CPU fan | software PWM, kernel `pwm-gpio` (`dtoverlay=pwm-gpio,gpio=6`) | 20 ms | `pwm-gpio` chip with GPIO6 |
+| LED dimming | software PWM, kernel `pwm-gpio` (`dtoverlay=pwm-gpio,gpio=17`) | 2 ms | `pwm-gpio` chip with GPIO17 |
+
+`pwmchipN` numbers depend on the probe order, so `find_pwmchip()` identifies the chips by their device tree node
+(`compatible = "pwm-gpio"` and the pin in `gpios`). Without the `pwm-gpio` chip for GPIO6 (overlay not loaded yet,
+before the reboot after an update) the CPU fan falls back to on/off control on the sysfs GPIO `CPU_FAN_GPIO`.
+`pwm-gpio` is timed by a kernel hrtimer; at 0 % and 100 % the pin is static and no timer runs. `SocketServer` runs in a background thread and changes the controller state
 (targets, overrides, PID gains) on request.
 
 Configuration sources, in order of precedence:
@@ -52,15 +67,19 @@ Only the values below can be set from the command line or environment; everythin
 | `--target-temp` | `TARGET_TEMP` | 20 °C (max 60) |
 | `--cooling-min` | `COOLING_MIN` | 10 °C |
 | `--cooling-max` | `COOLING_MAX` | 40 °C |
-| `--cpu-fan-gpio` | `CPU_FAN_GPIO` | none |
+| `--cpu-fan-gpio` | `CPU_FAN_GPIO` | none (fallback on/off control) |
+| `--cpu-fan-pwm-gpio` | `CPU_FAN_PWM_GPIO` | 6 (`none` disables PWM) |
 | `--cpu-fan-threshold` | `CPU_FAN_THRESHOLD` | 60 °C |
+| `--cpu-fan-full-temp` | `CPU_FAN_FULL_TEMP` | 70 °C |
+| `--led-brightness` | `LED_BRIGHTNESS` | 100 % |
 | `--body-fan-threshold` | `BODY_FAN_THRESHOLD` | 35 °C |
 | – | `BOARD_VARIANT` | none |
 | `--log-level` | – | `INFO` |
 | `--log-file` | – | `/var/log/thermal_control.log` |
 | `--test` | – | read DOME and BODY once and exit |
 
-The systemd unit overrides some of these defaults (target 20 °C, cooling 30–70 °C, CPU fan GPIO 518, threshold 45 °C).
+The systemd unit overrides some of these defaults (target 20 °C, cooling 30–70 °C, CPU fan GPIO 518, CPU fan PWM on
+GPIO6, threshold 45 °C, full speed 65 °C).
 
 ## Running from a git checkout
 
@@ -104,8 +123,9 @@ python3 -c 'import socket,json; s=socket.socket(socket.AF_UNIX); s.connect("/var
 | `heater-auto` | – | `heater_mode` |
 | `fan-override` | `percent` (0–100) | `fan_override` |
 | `fan-auto` | – | `fan_mode` |
-| `cpu-fan-override` | `state` (`true`/`false`) | `cpu_fan_override` |
+| `cpu-fan-override` | `percent` (0–100) or `state` (`true`/`false` = 100/0 %) | `cpu_fan_override`, `cpu_fan_mode` (`pwm`/`gpio`) |
 | `cpu-fan-auto` | – | `cpu_fan_mode` |
+| `led-brightness` | `percent` (0–100) | `led_brightness`, `led_pwm` |
 
 Successful responses contain `"success": true`, errors `{"error": "..."}`. The status keys are listed in
 [thermal control – integration](../../doc/thermal-control.md#integration).

@@ -4,7 +4,8 @@ The thermal control daemon keeps the AMASC01 camera dry and cool during long-ter
 
 - it **heats the optical dome** so that dew and frost do not form on it,
 - it **ventilates the camera body** when the electronics get warm,
-- it **switches the CPU fan** when the Raspberry Pi gets hot,
+- it **controls the CPU fan speed** when the Raspberry Pi gets hot,
+- it **dims the status LEDs** on boards that support it (AMRPI4HAT01E),
 - it **monitors** temperature, humidity, pressure and dew point at three places in and around the camera.
 
 It runs as the `thermal-control` systemd service and is controlled with the `thermal-control-cli` command.
@@ -20,7 +21,7 @@ thermal-control-cli --help           # list of all commands
 thermal-control-cli test --help      # options of a command
 python3 /opt/amasc01/current/camera_supervisor/thermal_control.py --help   # daemon configuration options
 thermal-control-cli status           # current readings and outputs
-thermal-control-cli test             # interactive hardware test (fans, sensors, heater)
+thermal-control-cli test             # interactive hardware test (fans, LEDs, sensors, heater)
 journalctl -u thermal-control -f     # live log
 ```
 
@@ -56,7 +57,12 @@ For DOME, BODY and ENVI the daemon also computes the **dew point** (Magnus formu
 |---|---|---|
 | **Heater** | hardware PWM (50 Hz) | PID on DOME temperature |
 | **Body fan** | hardware PWM (50 Hz) | linear on BODY temperature |
-| **CPU fan** | GPIO on/off (`CPU_FAN_GPIO`) | CPU temperature with hysteresis |
+| **CPU fan** | software PWM (50 Hz, kernel `pwm-gpio` on GPIO6) | CPU temperature, curve with hysteresis |
+| **LED dimming** | software PWM (500 Hz, kernel `pwm-gpio` on GPIO17) | fixed brightness, AMRPI4HAT01E only |
+
+The software PWM outputs need the `pwm-gpio` overlays in `/boot/firmware/config.txt`, which the installer adds; they
+are active after the next **reboot**. Until then the CPU fan is only switched on/off (GPIO `CPU_FAN_GPIO`) and LED
+dimming is not available.
 
 Which PWM channel drives the heater and which the fan depends on the board variant, see
 [AMRPI4HAT01 – thermal outputs](amrpi4hat01.md#thermal-outputs).
@@ -70,8 +76,11 @@ The daemon runs a loop once per second:
    target.
 2. **Body fan** – the fan speed follows the BODY temperature linearly: 0 % at `COOLING_MIN` and below, 100 % at
    `COOLING_MAX` and above. With the default 30–70 °C the fan runs at 25 % at 40 °C.
-3. **CPU fan** – switches on when the CPU temperature reaches `CPU_FAN_THRESHOLD` + 10 % and off when it drops below
-   `CPU_FAN_THRESHOLD` − 10 %. With the default 45 °C it switches on at 49.5 °C and off at 40.5 °C.
+3. **CPU fan** – starts when the CPU temperature reaches `CPU_FAN_THRESHOLD` + 10 % and stops when it drops below
+   `CPU_FAN_THRESHOLD` − 10 %. While running, its speed rises linearly from 30 % at the stop temperature to 100 % at
+   `CPU_FAN_FULL_TEMP`. With the defaults (45 °C, 65 °C) it starts at 49.5 °C with 56 %, reaches 100 % at 65 °C
+   and stops at 40.5 °C. A fan starting from standstill gets 100 % for 1 s so that it spins up reliably. Without the
+   `pwm-gpio` overlay the fan is only switched on and off at the same temperatures.
 4. **Status** – the current state is written to `/var/run/thermal-control-status.json`.
 
 The dome target is a fixed temperature; the daemon does not adjust it according to the dew point. See
@@ -85,13 +94,14 @@ The daemon starts even when some sensors are missing and keeps the outputs in a 
 |---|---|---|---|
 | All sensors OK | PID | automatic / manual | automatic / manual |
 | DOME failed 5 times in a row | **off** (or manual value) | automatic / manual | automatic / manual |
-| BODY read failed | PID | **100 %** | **on** |
-| DOME and BODY unavailable (**failsafe**) | **off** | **100 %** | **on** |
+| BODY read failed | PID | **100 %** | **100 %** |
+| DOME and BODY unavailable (**failsafe**) | **off** | **100 %** | **100 %** |
 | ENVI failed | no effect, ENVI is only monitored | | |
 
 A sensor that has failed (or was not found at startup) is marked unavailable and is **not retried** until the service
 is restarted. In failsafe mode manual overrides are ignored. When the service stops, the heater, the body fan and the
-CPU fan are switched off; systemd restarts the service after 10 s.
+CPU fan are switched off; systemd restarts the service after 10 s. LED brightness is not affected by sensor failures
+and stays as it is when the service stops.
 
 ## Configuration
 
@@ -108,19 +118,23 @@ sudo systemctl restart thermal-control
 
 | Variable | Default | Description |
 |---|---|---|
-| `BOARD_VARIANT` | `AMRPI4HAT01A` (example file) | revision of the carrier board, selects the PWM channel mapping – **set it to the revision of your board**, e.g. `AMRPI4HAT01D` |
+| `BOARD_VARIANT` | `AMRPI4HAT01A` (example file) | revision of the carrier board, selects the PWM channel mapping and LED dimming – **set it to the revision of your board**, e.g. `AMRPI4HAT01E` |
 | `TARGET_TEMP` | `20` | DOME target temperature in °C (0–60) |
 | `COOLING_MIN` | `30` | BODY temperature in °C for 0 % fan |
 | `COOLING_MAX` | `70` | BODY temperature in °C for 100 % fan |
-| `CPU_FAN_GPIO` | `518` | sysfs GPIO number of the CPU fan (GPIO6); without it the CPU fan is not controlled |
+| `CPU_FAN_PWM_GPIO` | `6` | GPIO of the `pwm-gpio` overlay driving the CPU fan; `none` = on/off control only |
+| `CPU_FAN_GPIO` | `518` | sysfs GPIO number of the CPU fan (GPIO6) for on/off control, used when the `pwm-gpio` overlay is not loaded |
 | `CPU_FAN_THRESHOLD` | `45` | CPU fan threshold in °C (±10 % hysteresis) |
+| `CPU_FAN_FULL_TEMP` | `65` | CPU temperature in °C for 100 % CPU fan speed |
+| `LED_BRIGHTNESS` | `100` | LED brightness in % (perceived, 0 = off), AMRPI4HAT01E only |
 | `BODY_FAN_THRESHOLD` | `35` | shown in the status, currently not used for control |
 
 Example:
 
 ```ini
-BOARD_VARIANT=AMRPI4HAT01D
+BOARD_VARIANT=AMRPI4HAT01E
 TARGET_TEMP=15
+LED_BRIGHTNESS=20
 ```
 
 The board revision is printed on the PCB (`AMRPI4HAT01D`). The variant in use is shown on the first line of
@@ -154,7 +168,8 @@ use it. In a git checkout run `./src/camera_supervisor/thermal_control_cli.py` i
 | `set-pid --kp 8 --ki 0.4 --kd 1.5` | PID gains (any subset) |
 | `heater-override 50` / `heater-auto` | manual heater power in %, back to PID |
 | `fan-override 50` / `fan-auto` | manual body fan speed in %, back to automatic |
-| `cpu-fan-override on\|off` / `cpu-fan-auto` | manual CPU fan, back to automatic (needs `CPU_FAN_GPIO`) |
+| `cpu-fan-override 60` / `cpu-fan-auto` | manual CPU fan speed in % (`on` = 100, `off` = 0), back to automatic; on/off control only switches |
+| `led-brightness 20` | LED brightness in % (0 = off), AMRPI4HAT01E only; not persistent, use `LED_BRIGHTNESS` |
 | `test` | interactive hardware test |
 
 Manual overrides stay active until the matching `*-auto` command or a service restart. Manual body fan and CPU fan
@@ -167,7 +182,8 @@ control only works while the BODY sensor is available.
 | header | board variant and PWM channels for heater and fan |
 | DOME | temperature, humidity, dew point, heater power (AUTO / MANUAL) |
 | BODY | temperature, humidity, dew point, pressure, fan speed (AUTO / MANUAL) |
-| CPU | SoC temperature, CPU fan state (AUTO / MANUAL) |
+| CPU | SoC temperature, CPU fan speed in % (ON/OFF without PWM) (AUTO / MANUAL) |
+| LED | brightness and PWM duty cycle (only with LED dimming) |
 | ENVI | temperature, humidity, dew point |
 | Control Parameters | target, cooling range, fan thresholds, consecutive DOME read errors |
 
@@ -181,11 +197,13 @@ The interactive test checks the complete thermal hardware, e.g. after assembly o
 thermal-control-cli test
 ```
 
-1. **Fans** – stops all fans, switches the CPU fan on, then ramps the body fan 20 → 100 %; after each step it asks
-   whether the fan really behaves as expected (`y`/`n`).
-2. **Sensors** – checks that DOME, BODY, ENVI and CPU are available, deliver fresh readings and that temperature,
+1. **Fans** – stops all fans, ramps the CPU fan 30 → 100 % (only switches it on without PWM), then ramps the body
+   fan 20 → 100 %; after each step it asks whether the fan really behaves as expected (`y`/`n`).
+2. **LEDs** – on AMRPI4HAT01E sets the LED brightness to 100, 30, 5 and 0 % and asks whether the LEDs dimmed; the
+   original brightness is restored. Skipped on other boards.
+3. **Sensors** – checks that DOME, BODY, ENVI and CPU are available, deliver fresh readings and that temperature,
    humidity and pressure are within plausible ranges.
-3. **Heater** – sets the heater to 100 % and waits until the DOME temperature rises by 5 °C, printing temperature and
+4. **Heater** – sets the heater to 100 % and waits until the DOME temperature rises by 5 °C, printing temperature and
    heating rate; reports the time to +1 °C (response) and to +5 °C. It is not started when DOME is already above
    50 °C and aborts at 60 °C or after 20 minutes.
 
@@ -194,8 +212,8 @@ exits with code 0 only when everything passed.
 
 | Option | Default | Description |
 |---|---|---|
-| `--skip-fans`, `--skip-sensors`, `--skip-heater` | | skip a part of the test |
-| `--fan-step-time S` | 3 | seconds per fan step |
+| `--skip-fans`, `--skip-leds`, `--skip-sensors`, `--skip-heater` | | skip a part of the test |
+| `--fan-step-time S` | 3 | seconds per fan and LED step |
 | `--heat-delta C` | 5 | required DOME temperature rise |
 | `--heat-power PCT` | 100 | heater power during the test |
 | `--heat-timeout S` | 1200 | maximum heating time |
@@ -230,9 +248,11 @@ the daemon: `/var/run/thermal-control-status.json` is rewritten every second.
 | `dome_humidity`, `body_humidity`, `envi_humidity` | relative humidity in % |
 | `dome_dew_point`, `body_dew_point`, `envi_dew_point` | dew point in °C |
 | `body_pressure` | pressure in hPa |
-| `heater_pwm`, `fan_pwm`, `cpu_fan_state` | current outputs |
+| `heater_pwm`, `fan_pwm`, `cpu_fan_pwm`, `cpu_fan_state` | current outputs (`cpu_fan_state` = CPU fan running) |
+| `cpu_fan_mode` | `pwm`, `gpio` (on/off) or `null` (no CPU fan) |
+| `led_dim_present`, `led_brightness`, `led_pwm` | LED dimming available, brightness and duty cycle in % (`null` without dimming) |
 | `heater_override`, `fan_override`, `cpu_fan_override` | manual values, `null` = automatic |
-| `target_temp`, `cooling_min`, `cooling_max`, `cpu_fan_threshold`, `body_fan_threshold` | parameters |
+| `target_temp`, `cooling_min`, `cooling_max`, `cpu_fan_threshold`, `cpu_fan_full_temp`, `body_fan_threshold` | parameters |
 | `board_variant`, `pwm_heater`, `pwm_fan` | board variant and PWM channel mapping |
 | `failsafe_mode`, `error_count` | failsafe flag, consecutive DOME read errors |
 | `dome_available`, `body_available`, `envi_available` | sensor in use (not failed) |
@@ -250,7 +270,10 @@ Missing values are `null`. The socket protocol for sending commands is described
 | body fan at 100 %, CPU fan on all the time | BODY sensor unavailable or failsafe mode; check `body_available` / `failsafe_mode` in the status file |
 | dome does not heat, heater 0 % | DOME warmer than the target, or DOME sensor failed (heater is switched off) |
 | heater and fan swapped | wrong `BOARD_VARIANT` in `/amasc01.env` |
-| `CPU fan not configured (CPU_FAN_GPIO)` | `CPU_FAN_GPIO` is not set |
+| `CPU fan not configured (...)` | neither the `pwm-gpio` overlay for GPIO6 nor `CPU_FAN_GPIO` is available |
+| CPU fan only ON/OFF, `cpu_fan_mode` is `gpio` | the `pwm-gpio` overlay is not loaded: reboot after the update, check `ls /sys/bus/platform/drivers/pwm-gpio/` and the `CAMERA_SUPERVISOR` block in `/boot/firmware/config.txt` |
+| `LED dimming not available` | `BOARD_VARIANT` is not `AMRPI4HAT01E`, or the overlay is not loaded yet (reboot) |
+| CPU fan hums but does not start at low speed | raise `CPU_FAN_MIN_PWM` in [thermal/config.py](../src/camera_supervisor/thermal/config.py) |
 | changes made with the CLI are gone | runtime changes are not persistent, use `/amasc01.env` |
 
 Expected I²C devices: bus 1 – `0x44` (ENVI), `0x51` (RTC, shown as `UU` when the kernel driver is loaded), `0x76`
