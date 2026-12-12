@@ -5,7 +5,7 @@ The thermal control daemon keeps the AMASC01 camera dry and cool during long-ter
 - it **heats the optical dome** so that dew and frost do not form on it,
 - it **ventilates the camera body** when the electronics get warm,
 - it **controls the CPU fan speed** when the Raspberry Pi gets hot,
-- it **dims the status LEDs** on boards that support it (AMRPI4HAT01E),
+- it **dims the status LEDs at night** on boards that support it (AMRPI4HAT01E),
 - it **monitors** temperature, humidity, pressure and dew point at three places in and around the camera.
 
 It runs as the `thermal-control` systemd service and is controlled with the `thermal-control-cli` command.
@@ -58,7 +58,7 @@ For DOME, BODY and ENVI the daemon also computes the **dew point** (Magnus formu
 | **Heater** | hardware PWM (50 Hz) | PID on DOME temperature |
 | **Body fan** | hardware PWM (50 Hz) | linear on BODY temperature |
 | **CPU fan** | software PWM (50 Hz, kernel `pwm-gpio` on GPIO6) | CPU temperature, curve with hysteresis |
-| **LED dimming** | software PWM (500 Hz, kernel `pwm-gpio` on GPIO17) | fixed brightness, AMRPI4HAT01E only |
+| **LED dimming** | software PWM (500 Hz, kernel `pwm-gpio` on GPIO17) | day/night schedule by local time, AMRPI4HAT01E only |
 
 The software PWM outputs need the `pwm-gpio` overlays in `/boot/firmware/config.txt`, which the installer adds; they
 are active after the next **reboot**. Until then the CPU fan is only switched on/off (GPIO `CPU_FAN_GPIO`) and LED
@@ -81,7 +81,13 @@ The daemon runs a loop once per second:
    `CPU_FAN_FULL_TEMP`. With the defaults (45 °C, 65 °C) it starts at 49.5 °C with 56 %, reaches 100 % at 65 °C
    and stops at 40.5 °C. A fan starting from standstill gets 100 % for 1 s so that it spins up reliably. Without the
    `pwm-gpio` overlay the fan is only switched on and off at the same temperatures.
-4. **Status** – the current state is written to `/var/run/thermal-control-status.json`.
+4. **LEDs** (AMRPI4HAT01E) – between `LED_NIGHT_START` and `LED_NIGHT_END` (local time, default 18:00–07:00) the
+   LEDs run at `LED_NIGHT_BRIGHTNESS` (default 0 % = off), otherwise at `LED_BRIGHTNESS`. During the first
+   `LED_NIGHT_DELAY` seconds after boot (default 5 minutes) they stay at the day brightness also at night, so you can
+   see that the camera started. The delay counts from the boot of the Raspberry Pi, a restart of the service does
+   not start it again. Night is decided by the clock only (no sunrise/sunset); the clock comes from NTP or the
+   board's RTC.
+5. **Status** – the current state is written to `/var/run/thermal-control-status.json`.
 
 The dome target is a fixed temperature; the daemon does not adjust it according to the dew point. See
 [Choosing the target temperature](#choosing-the-target-temperature).
@@ -126,7 +132,11 @@ sudo systemctl restart thermal-control
 | `CPU_FAN_GPIO` | `518` | sysfs GPIO number of the CPU fan (GPIO6) for on/off control, used when the `pwm-gpio` overlay is not loaded |
 | `CPU_FAN_THRESHOLD` | `45` | CPU fan threshold in °C (±10 % hysteresis) |
 | `CPU_FAN_FULL_TEMP` | `65` | CPU temperature in °C for 100 % CPU fan speed |
-| `LED_BRIGHTNESS` | `100` | LED brightness in % (perceived, 0 = off), AMRPI4HAT01E only |
+| `LED_BRIGHTNESS` | `100` | LED brightness by day in % (perceived, 0 = off), AMRPI4HAT01E only |
+| `LED_NIGHT_BRIGHTNESS` | `0` | LED brightness at night in % |
+| `LED_NIGHT_START` | `18:00` | start of the night, local time; `none` = no night dimming |
+| `LED_NIGHT_END` | `07:00` | end of the night, local time |
+| `LED_NIGHT_DELAY` | `300` | seconds after boot with day brightness also at night |
 | `BODY_FAN_THRESHOLD` | `35` | shown in the status, currently not used for control |
 
 Example:
@@ -134,7 +144,8 @@ Example:
 ```ini
 BOARD_VARIANT=AMRPI4HAT01E
 TARGET_TEMP=15
-LED_BRIGHTNESS=20
+LED_NIGHT_BRIGHTNESS=5
+LED_NIGHT_START=17:00
 ```
 
 The board revision is printed on the PCB (`AMRPI4HAT01D`). The variant in use is shown on the first line of
@@ -169,7 +180,7 @@ use it. In a git checkout run `./src/camera_supervisor/thermal_control_cli.py` i
 | `heater-override 50` / `heater-auto` | manual heater power in %, back to PID |
 | `fan-override 50` / `fan-auto` | manual body fan speed in %, back to automatic |
 | `cpu-fan-override 60` / `cpu-fan-auto` | manual CPU fan speed in % (`on` = 100, `off` = 0), back to automatic; on/off control only switches |
-| `led-brightness 20` | LED brightness in % (0 = off), AMRPI4HAT01E only; not persistent, use `LED_BRIGHTNESS` |
+| `led-brightness 20` / `led-auto` | manual LED brightness in % (0 = off), back to the day/night schedule; AMRPI4HAT01E only |
 | `test` | interactive hardware test |
 
 Manual overrides stay active until the matching `*-auto` command or a service restart. Manual body fan and CPU fan
@@ -183,7 +194,7 @@ control only works while the BODY sensor is available.
 | DOME | temperature, humidity, dew point, heater power (AUTO / MANUAL) |
 | BODY | temperature, humidity, dew point, pressure, fan speed (AUTO / MANUAL) |
 | CPU | SoC temperature, CPU fan speed in % (ON/OFF without PWM) (AUTO / MANUAL) |
-| LED | brightness and PWM duty cycle (only with LED dimming) |
+| LED | brightness, PWM duty cycle, AUTO (day/night) / MANUAL, schedule (only with LED dimming) |
 | ENVI | temperature, humidity, dew point |
 | Control Parameters | target, cooling range, fan thresholds, consecutive DOME read errors |
 
@@ -200,7 +211,7 @@ thermal-control-cli test
 1. **Fans** – stops all fans, ramps the CPU fan 30 → 100 % (only switches it on without PWM), then ramps the body
    fan 20 → 100 %; after each step it asks whether the fan really behaves as expected (`y`/`n`).
 2. **LEDs** – on AMRPI4HAT01E sets the LED brightness to 100, 30, 5 and 0 % and asks whether the LEDs dimmed; the
-   original brightness is restored. Skipped on other boards.
+   original mode (schedule or manual value) is restored. Skipped on other boards.
 3. **Sensors** – checks that DOME, BODY, ENVI and CPU are available, deliver fresh readings and that temperature,
    humidity and pressure are within plausible ranges.
 4. **Heater** – sets the heater to 100 % and waits until the DOME temperature rises by 5 °C, printing temperature and
@@ -250,7 +261,9 @@ the daemon: `/var/run/thermal-control-status.json` is rewritten every second.
 | `body_pressure` | pressure in hPa |
 | `heater_pwm`, `fan_pwm`, `cpu_fan_pwm`, `cpu_fan_state` | current outputs (`cpu_fan_state` = CPU fan running) |
 | `cpu_fan_mode` | `pwm`, `gpio` (on/off) or `null` (no CPU fan) |
-| `led_dim_present`, `led_brightness`, `led_pwm` | LED dimming available, brightness and duty cycle in % (`null` without dimming) |
+| `led_dim_present`, `led_brightness`, `led_pwm` | LED dimming available, applied brightness and duty cycle in % (`null` without dimming) |
+| `led_override`, `led_night` | manual brightness (`null` = schedule), night brightness in effect |
+| `led_day_brightness`, `led_night_brightness`, `led_night_start`, `led_night_end`, `led_night_delay` | LED schedule |
 | `heater_override`, `fan_override`, `cpu_fan_override` | manual values, `null` = automatic |
 | `target_temp`, `cooling_min`, `cooling_max`, `cpu_fan_threshold`, `cpu_fan_full_temp`, `body_fan_threshold` | parameters |
 | `board_variant`, `pwm_heater`, `pwm_fan` | board variant and PWM channel mapping |
@@ -273,6 +286,7 @@ Missing values are `null`. The socket protocol for sending commands is described
 | `CPU fan not configured (...)` | neither the `pwm-gpio` overlay for GPIO6 nor `CPU_FAN_GPIO` is available |
 | CPU fan only ON/OFF, `cpu_fan_mode` is `gpio` | the `pwm-gpio` overlay is not loaded: reboot after the update, check `ls /sys/bus/platform/drivers/pwm-gpio/` and the `CAMERA_SUPERVISOR` block in `/boot/firmware/config.txt` |
 | `LED dimming not available` | `BOARD_VARIANT` is not `AMRPI4HAT01E`, or the overlay is not loaded yet (reboot) |
+| LEDs do not dim at night | manual brightness set with `led-brightness` (run `led-auto`), wrong time zone (`timedatectl`), or less than `LED_NIGHT_DELAY` since boot |
 | CPU fan hums but does not start at low speed | raise `CPU_FAN_MIN_PWM` in [thermal/config.py](../src/camera_supervisor/thermal/config.py) |
 | changes made with the CLI are gone | runtime changes are not persistent, use `/amasc01.env` |
 

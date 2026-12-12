@@ -5,12 +5,39 @@ import time
 import logging
 import json
 import math
+import datetime
 
 from . import config
 from .sensors import SHT31Sensor, SHT40Sensor, BME280Sensor, CPUSensor
 from .controllers import PWMController, GPIOController, PIDController, find_pwmchip
 
 logger = logging.getLogger(__name__)
+
+
+def parse_hhmm(value):
+    """'HH:MM' -> datetime.time; None, '' or 'none' -> None"""
+    if value is None or str(value).strip().lower() in ('', 'none', 'off'):
+        return None
+    hours, minutes = str(value).strip().split(':')
+    return datetime.time(int(hours), int(minutes))
+
+
+def in_time_window(now, start, end):
+    """True if time 'now' is within [start, end), the window may cross midnight"""
+    if start == end:
+        return False
+    if start < end:
+        return start <= now < end
+    return now >= start or now < end
+
+
+def system_uptime():
+    """Seconds since boot"""
+    try:
+        with open('/proc/uptime') as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return time.monotonic()
 
 
 def calculate_dew_point(temperature_c, humidity_percent):
@@ -38,11 +65,18 @@ class ThermalController:
                  cpu_fan_pwm_gpio=config.CPU_FAN_PWM_GPIO,
                  cpu_fan_full_temp=config.CPU_FAN_FULL_TEMP,
                  led_dim_gpio=None,
-                 led_brightness=config.LED_BRIGHTNESS):
+                 led_brightness=config.LED_BRIGHTNESS,
+                 led_night_brightness=config.LED_NIGHT_BRIGHTNESS,
+                 led_night_start=config.LED_NIGHT_START,
+                 led_night_end=config.LED_NIGHT_END,
+                 led_night_delay=config.LED_NIGHT_DELAY):
         """cpu_fan_pwm_gpio: GPIO of the pwm-gpio overlay driving the CPU fan (preferred).
         cpu_fan_gpio: sysfs GPIO number for on/off control, used when the pwm-gpio
         chip is not present (overlay not loaded yet, e.g. before the reboot).
         led_dim_gpio: GPIO of the pwm-gpio overlay driving LED dimming, None = no dimming.
+        led_brightness / led_night_brightness: LED brightness by day / at night; night
+        is the local time window led_night_start-led_night_end ('HH:MM', None = never),
+        applied once the system has been up for led_night_delay seconds.
         """
         self.running = False
         
@@ -72,7 +106,16 @@ class ThermalController:
         self.last_cpu_fan_pwm = 0.0
         self.led_dim_gpio = led_dim_gpio
         self.led = None
-        self.led_brightness = max(0.0, min(100.0, float(led_brightness)))
+        self.led_day_brightness = max(0.0, min(100.0, float(led_brightness)))
+        self.led_night_brightness = max(0.0, min(100.0, float(led_night_brightness)))
+        self.led_night_start = parse_hhmm(led_night_start)
+        self.led_night_end = parse_hhmm(led_night_end)
+        if self.led_night_start is None or self.led_night_end is None:
+            self.led_night_start = self.led_night_end = None
+        self.led_night_delay = float(led_night_delay)
+        self.led_night = False      # night brightness in effect
+        self.led_override = None    # manual brightness (%), None = schedule
+        self.led_brightness = self.led_day_brightness  # brightness currently applied
         self.last_led_pwm = None
         self.cpu_fan_threshold = cpu_fan_threshold
         self.body_fan_threshold = body_fan_threshold
@@ -159,6 +202,13 @@ class ThermalController:
             "led_dim_present": self.led is not None,
             "led_brightness": self.led_brightness if self.led is not None else None,
             "led_pwm": self.last_led_pwm,
+            "led_override": self.led_override,
+            "led_night": self.led_night,
+            "led_day_brightness": self.led_day_brightness,
+            "led_night_brightness": self.led_night_brightness,
+            "led_night_start": self.led_night_start.strftime('%H:%M') if self.led_night_start else None,
+            "led_night_end": self.led_night_end.strftime('%H:%M') if self.led_night_end else None,
+            "led_night_delay": self.led_night_delay,
             "board_variant": self.board_variant,
             "pwm_heater": self.heater.channel,
             "pwm_fan": self.fan.channel,
@@ -257,6 +307,26 @@ class ThermalController:
         logger.info(f"LED brightness {self.led_brightness:g}% (duty {duty:.2f}%)")
         return True
 
+    def led_scheduled_brightness(self, now=None, uptime=None):
+        """Brightness by the day/night schedule; updates self.led_night"""
+        if self.led_night_start is None:
+            self.led_night = False
+        else:
+            now = now or datetime.datetime.now().time()
+            uptime = system_uptime() if uptime is None else uptime
+            self.led_night = (uptime >= self.led_night_delay and
+                              in_time_window(now, self.led_night_start, self.led_night_end))
+        return self.led_night_brightness if self.led_night else self.led_day_brightness
+
+    def update_led(self):
+        """Apply manual or scheduled LED brightness (called every loop)"""
+        if self.led is None:
+            return
+        scheduled = self.led_scheduled_brightness()
+        target = self.led_override if self.led_override is not None else scheduled
+        if target != self.led_brightness or self.last_led_pwm is None:
+            self.set_led_brightness(target)
+
     def _setup_cpu_fan(self):
         """Pick the CPU fan driver: pwm-gpio chip if present, else sysfs GPIO on/off"""
         if self.cpu_fan_pwm_gpio is not None:
@@ -290,8 +360,12 @@ class ThermalController:
             logger.warning("LED dimming: PWM setup failed, LEDs stay at full brightness")
             return
         self.led = led
-        logger.info(f"LED dimming: software PWM on GPIO{self.led_dim_gpio} ({chip.name})")
-        self.set_led_brightness(self.led_brightness)
+        schedule = (f"night {self.led_night_brightness:g}% "
+                    f"{self.led_night_start:%H:%M}-{self.led_night_end:%H:%M} "
+                    f"after {self.led_night_delay:g} s uptime" if self.led_night_start else "no night dimming")
+        logger.info(f"LED dimming: software PWM on GPIO{self.led_dim_gpio} ({chip.name}), "
+                    f"day {self.led_day_brightness:g}%, {schedule}")
+        self.update_led()
 
     def setup(self):
         """Initialize all components"""
@@ -455,6 +529,9 @@ class ThermalController:
                     self.last_fan_pwm = config.FAILSAFE_FAN_PWM
                     self.set_cpu_fan(self.failsafe_cpu_fan_pwm())
                     logger.warning(f"Fan set to failsafe {config.FAILSAFE_FAN_PWM}% (BODY unavailable)")
+
+                # LED brightness (day/night schedule or manual), independent of sensors
+                self.update_led()
 
                 # Save status to file
                 try:

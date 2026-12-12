@@ -95,16 +95,21 @@ The STORAGE LED is `/sys/class/leds/sdact`.
 
 #### Dimming
 
-On **AMRPI4HAT01E** the brightness of all three LEDs can be reduced or the LEDs switched off, e.g. so that they do not
-shine at night. The thermal control service drives the dimming input with a 500 Hz PWM signal; the brightness is set
-in `/amasc01.env` (persistent) or with the CLI (until the service restarts):
+On **AMRPI4HAT01E** the brightness of all three LEDs can be reduced or the LEDs switched off. The thermal control
+service drives the dimming input with a 500 Hz PWM signal and by default **switches the LEDs off at night**
+(18:00–07:00 local time), 5 minutes after the camera starts. The schedule is set in `/amasc01.env`, see
+[thermal control – configuration](thermal-control.md#configuration):
 
 ```ini
-LED_BRIGHTNESS=20
+LED_BRIGHTNESS=100        # day
+LED_NIGHT_BRIGHTNESS=0    # night, 0 = off
+LED_NIGHT_START=18:00
+LED_NIGHT_END=07:00
 ```
 
 ```bash
-thermal-control-cli led-brightness 20   # 0 = off, 100 = full
+thermal-control-cli led-brightness 20   # manual brightness, 0 = off, 100 = full
+thermal-control-cli led-auto            # back to the day/night schedule
 ```
 
 The value is perceived brightness, the duty cycle is gamma-corrected (2.2). The NETWORK and STORAGE LEDs keep blinking

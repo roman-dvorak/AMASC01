@@ -120,7 +120,17 @@ def cmd_status(args):
     # LED Section
     if status.get('led_dim_present'):
         print("\n[LED - AMHATLED01]")
-        print(f"  Brightness:     {status.get('led_brightness', 0):.0f}% (PWM {status.get('led_pwm') or 0:.1f}%)")
+        print(f"  Brightness:     {status.get('led_brightness', 0):.0f}% (PWM {status.get('led_pwm') or 0:.1f}%)", end="")
+        if status.get('led_override') is not None:
+            print(" (MANUAL)")
+        else:
+            print(f" (AUTO, {'night' if status.get('led_night') else 'day'})")
+        if status.get('led_night_start'):
+            print(f"  Schedule:       day {status.get('led_day_brightness') or 0:g}%, night "
+                  f"{status.get('led_night_brightness') or 0:g}% {status['led_night_start']}-{status.get('led_night_end')}"
+                  f" (after {status.get('led_night_delay', 0):.0f} s uptime)")
+        else:
+            print(f"  Schedule:       {status.get('led_day_brightness') or 0:g}%, no night dimming")
     
     # ENVI Section
     print("\n[ENVI - Environment Sensor]")
@@ -232,12 +242,22 @@ def cmd_cpu_fan_override(args):
 
 
 def cmd_led_brightness(args):
-    """Set LED brightness"""
+    """Set LED brightness manually"""
     response = send_command({"command": "led-brightness", "percent": args.percent})
     if "error" in response:
         print(f"Error: {response['error']}")
     else:
-        print(f"LED brightness set to {response['led_brightness']:g}%")
+        print(f"LED brightness manually set to {response['led_brightness']:g}% (led-auto returns to the schedule)")
+
+
+def cmd_led_auto(args):
+    """Return LEDs to the day/night schedule"""
+    response = send_command({"command": "led-auto"})
+    if "error" in response:
+        print(f"Error: {response['error']}")
+    else:
+        print(f"LEDs follow the day/night schedule ({'night' if response['led_night'] else 'day'}, "
+              f"{response['led_brightness']:g}%)")
 
 
 def cmd_cpu_fan_auto(args):
@@ -286,7 +306,7 @@ class HardwareTest:
     def __init__(self, args):
         self.args = args
         self.results = []  # (name, "PASS"/"FAIL"/"SKIP", detail)
-        self.led_brightness = None  # brightness to restore after the LED test
+        self.led_restore = None  # after the LED test: "auto" or manual brightness
 
     def result(self, name, state, detail=""):
         self.results.append((name, state, detail))
@@ -337,9 +357,12 @@ class HardwareTest:
                 send_command({"command": command})
             except SystemExit:
                 pass
-        if self.led_brightness is not None:
+        if self.led_restore is not None:
             try:
-                send_command({"command": "led-brightness", "percent": self.led_brightness})
+                if self.led_restore == "auto":
+                    send_command({"command": "led-auto"})
+                else:
+                    send_command({"command": "led-brightness", "percent": self.led_restore})
             except SystemExit:
                 pass
 
@@ -350,7 +373,8 @@ class HardwareTest:
         if not status.get("led_dim_present"):
             self.result("LED dimming", "SKIP", "not available on this board (AMRPI4HAT01E only)")
             return
-        self.led_brightness = status.get("led_brightness")
+        override = status.get("led_override")
+        self.led_restore = "auto" if override is None else override
         for percent in (100, 30, 5, 0):
             self.command({"command": "led-brightness", "percent": percent})
             print(f"    LEDs {percent:3d}%")
@@ -612,9 +636,12 @@ def main():
 
     # LED brightness
     led_parser = subparsers.add_parser('led-brightness',
-                                       help='Set LED brightness on AMHATLED01 (AMRPI4HAT01E)')
+                                       help='Manually set LED brightness on AMHATLED01 (AMRPI4HAT01E)')
     led_parser.add_argument('percent', type=float, help='Brightness percentage (0-100), 0 = off')
     led_parser.set_defaults(func=cmd_led_brightness)
+
+    led_auto_parser = subparsers.add_parser('led-auto', help='Return LEDs to the day/night schedule')
+    led_auto_parser.set_defaults(func=cmd_led_auto)
 
     # Hardware test
     test_parser = subparsers.add_parser(

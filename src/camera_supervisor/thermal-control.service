@@ -19,6 +19,10 @@ Environment="CPU_FAN_PWM_GPIO=6"
 Environment="CPU_FAN_THRESHOLD=45"
 Environment="CPU_FAN_FULL_TEMP=65"
 Environment="LED_BRIGHTNESS=100"
+Environment="LED_NIGHT_BRIGHTNESS=0"
+Environment="LED_NIGHT_START=18:00"
+Environment="LED_NIGHT_END=07:00"
+Environment="LED_NIGHT_DELAY=300"
 Environment="BODY_FAN_THRESHOLD=35"
 
 ExecStart=/usr/bin/python3 /home/astrometers/repos/AMASC01/src/camera_supervisor/thermal_control.py

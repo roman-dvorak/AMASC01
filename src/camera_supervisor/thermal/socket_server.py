@@ -157,10 +157,20 @@ class SocketServer:
             if self.controller.led is None:
                 return {"error": "LED dimming not available (needs BOARD_VARIANT=AMRPI4HAT01E "
                                  "and dtoverlay=pwm-gpio,gpio=17)"}
+            self.controller.led_override = float(percent)
             if not self.controller.set_led_brightness(percent):
                 return {"error": "Failed to set LED PWM"}
             return {"success": True, "led_brightness": self.controller.led_brightness,
                     "led_pwm": self.controller.last_led_pwm}
+
+        elif cmd_type == 'led-auto':
+            if self.controller.led is None:
+                return {"error": "LED dimming not available"}
+            self.controller.led_override = None
+            self.controller.update_led()
+            return {"success": True, "led_mode": "auto",
+                    "led_brightness": self.controller.led_brightness,
+                    "led_night": self.controller.led_night}
 
         elif cmd_type == 'set-pid':
             kp = command.get('kp')

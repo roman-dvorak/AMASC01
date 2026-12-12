@@ -14,6 +14,7 @@ from thermal import (
     ThermalController, SocketServer,
     TARGET_TEMP, COOLING_TEMP_MIN, COOLING_TEMP_MAX, CPU_FAN_THRESHOLD, BODY_FAN_THRESHOLD,
     CPU_FAN_FULL_TEMP, CPU_FAN_PWM_GPIO, LED_BRIGHTNESS, LED_DIM_GPIO,
+    LED_NIGHT_BRIGHTNESS, LED_NIGHT_START, LED_NIGHT_END, LED_NIGHT_DELAY,
     PWM_SWAPPED_VARIANTS, LED_DIM_VARIANTS,
 )
 
@@ -23,6 +24,19 @@ def optional_gpio(value):
     if value is None or str(value).strip().lower() in ('', 'none', 'off'):
         return None
     return int(value)
+
+
+def hhmm(value):
+    """'HH:MM' or none/off/'' (no night dimming) -> normalized string or None"""
+    if value is None or str(value).strip().lower() in ('', 'none', 'off'):
+        return None
+    try:
+        hours, minutes = str(value).strip().split(':')
+        if not (0 <= int(hours) <= 23 and 0 <= int(minutes) <= 59):
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{value}' is not HH:MM")
+    return f"{int(hours):02d}:{int(minutes):02d}"
 
 
 def percent(value):
@@ -111,7 +125,39 @@ def parse_arguments():
         type=percent,
         default=percent(os.getenv('LED_BRIGHTNESS', LED_BRIGHTNESS)),
         metavar='PCT',
-        help=f'LED brightness 0-100%% on boards with LED dimming (default: {LED_BRIGHTNESS:g}%%)'
+        help=f'LED brightness 0-100%% by day on boards with LED dimming (default: {LED_BRIGHTNESS:g}%%)'
+    )
+
+    parser.add_argument(
+        '--led-night-brightness',
+        type=percent,
+        default=percent(os.getenv('LED_NIGHT_BRIGHTNESS', LED_NIGHT_BRIGHTNESS)),
+        metavar='PCT',
+        help=f'LED brightness 0-100%% at night (default: {LED_NIGHT_BRIGHTNESS:g}%%)'
+    )
+
+    parser.add_argument(
+        '--led-night-start',
+        type=hhmm,
+        default=hhmm(os.getenv('LED_NIGHT_START', LED_NIGHT_START)),
+        metavar='HH:MM',
+        help=f'Start of the night (local time), "none" = no night dimming (default: {LED_NIGHT_START})'
+    )
+
+    parser.add_argument(
+        '--led-night-end',
+        type=hhmm,
+        default=hhmm(os.getenv('LED_NIGHT_END', LED_NIGHT_END)),
+        metavar='HH:MM',
+        help=f'End of the night (local time) (default: {LED_NIGHT_END})'
+    )
+
+    parser.add_argument(
+        '--led-night-delay',
+        type=float,
+        default=float(os.getenv('LED_NIGHT_DELAY', LED_NIGHT_DELAY)),
+        metavar='S',
+        help=f'Full LED brightness for this long after boot, also at night (default: {LED_NIGHT_DELAY:g} s)'
     )
     
     parser.add_argument(
@@ -230,7 +276,9 @@ def main():
                    f"cpu_fan_pwm_gpio={args.cpu_fan_pwm_gpio} cpu_fan_gpio={args.cpu_fan_gpio} "
                    f"cpu_threshold={args.cpu_fan_threshold}°C cpu_full={args.cpu_fan_full_temp}°C "
                    f"body_threshold={args.body_fan_threshold}°C "
-                   f"led_dim_gpio={led_dim_gpio} led_brightness={args.led_brightness:g}%")
+                   f"led_dim_gpio={led_dim_gpio} led_brightness={args.led_brightness:g}% "
+                   f"led_night={args.led_night_brightness:g}% {args.led_night_start}-{args.led_night_end} "
+                   f"delay={args.led_night_delay:g}s")
 
     controller = ThermalController(
         cpu_fan_gpio=args.cpu_fan_gpio,
@@ -240,6 +288,10 @@ def main():
         cpu_fan_full_temp=args.cpu_fan_full_temp,
         led_dim_gpio=led_dim_gpio,
         led_brightness=args.led_brightness,
+        led_night_brightness=args.led_night_brightness,
+        led_night_start=args.led_night_start,
+        led_night_end=args.led_night_end,
+        led_night_delay=args.led_night_delay,
     )
     
     controller.board_variant = board_variant or None

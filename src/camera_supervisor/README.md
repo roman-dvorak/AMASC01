@@ -71,7 +71,11 @@ Only the values below can be set from the command line or environment; everythin
 | `--cpu-fan-pwm-gpio` | `CPU_FAN_PWM_GPIO` | 6 (`none` disables PWM) |
 | `--cpu-fan-threshold` | `CPU_FAN_THRESHOLD` | 60 °C |
 | `--cpu-fan-full-temp` | `CPU_FAN_FULL_TEMP` | 70 °C |
-| `--led-brightness` | `LED_BRIGHTNESS` | 100 % |
+| `--led-brightness` | `LED_BRIGHTNESS` | 100 % (day) |
+| `--led-night-brightness` | `LED_NIGHT_BRIGHTNESS` | 0 % |
+| `--led-night-start` | `LED_NIGHT_START` | 18:00 (`none` = no night dimming) |
+| `--led-night-end` | `LED_NIGHT_END` | 07:00 |
+| `--led-night-delay` | `LED_NIGHT_DELAY` | 300 s after boot |
 | `--body-fan-threshold` | `BODY_FAN_THRESHOLD` | 35 °C |
 | – | `BOARD_VARIANT` | none |
 | `--log-level` | – | `INFO` |
@@ -125,7 +129,8 @@ python3 -c 'import socket,json; s=socket.socket(socket.AF_UNIX); s.connect("/var
 | `fan-auto` | – | `fan_mode` |
 | `cpu-fan-override` | `percent` (0–100) or `state` (`true`/`false` = 100/0 %) | `cpu_fan_override`, `cpu_fan_mode` (`pwm`/`gpio`) |
 | `cpu-fan-auto` | – | `cpu_fan_mode` |
-| `led-brightness` | `percent` (0–100) | `led_brightness`, `led_pwm` |
+| `led-brightness` | `percent` (0–100), manual until `led-auto` | `led_brightness`, `led_pwm` |
+| `led-auto` | – | `led_mode`, `led_brightness`, `led_night` |
 
 Successful responses contain `"success": true`, errors `{"error": "..."}`. The status keys are listed in
 [thermal control – integration](../../doc/thermal-control.md#integration).
