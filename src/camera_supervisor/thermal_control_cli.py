@@ -48,7 +48,13 @@ def format_board(status):
     variant = status.get('board_variant') or "not set (BOARD_VARIANT in /amasc01.env)"
     if status.get('pwm_heater') is None:
         return variant
-    return f"{variant} (heater PWM{status['pwm_heater']}, fan PWM{status['pwm_fan']})"
+    label = lambda v: f"PWM{v}" if isinstance(v, int) else str(v)  # older daemons report channel numbers
+    text = f"heater {label(status['pwm_heater'])}, fan {label(status['pwm_fan'])}"
+    if status.get('pwm_led'):
+        text += f", LED {status['pwm_led']}"
+    if status.get('heater_present') is False:
+        text += ", HEATER OUTPUT MISSING"
+    return f"{variant} ({text})"
 
 
 def format_cpu_fan(status):

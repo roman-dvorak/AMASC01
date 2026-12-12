@@ -9,7 +9,7 @@ import datetime
 
 from . import config
 from .sensors import SHT31Sensor, SHT40Sensor, BME280Sensor, CPUSensor
-from .controllers import PWMController, GPIOController, PIDController, find_pwmchip
+from .controllers import PWMController, GPIOController, PIDController, find_pwmchip, pwm_output
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ class ThermalController:
                  body_fan_threshold=config.BODY_FAN_THRESHOLD,
                  cpu_fan_pwm_gpio=config.CPU_FAN_PWM_GPIO,
                  cpu_fan_full_temp=config.CPU_FAN_FULL_TEMP,
-                 led_dim_gpio=None,
+                 led_output=None,
                  led_brightness=config.LED_BRIGHTNESS,
                  led_night_brightness=config.LED_NIGHT_BRIGHTNESS,
                  led_night_start=config.LED_NIGHT_START,
@@ -73,7 +73,8 @@ class ThermalController:
         """cpu_fan_pwm_gpio: GPIO of the pwm-gpio overlay driving the CPU fan (preferred).
         cpu_fan_gpio: sysfs GPIO number for on/off control, used when the pwm-gpio
         chip is not present (overlay not loaded yet, e.g. before the reboot).
-        led_dim_gpio: GPIO of the pwm-gpio overlay driving LED dimming, None = no dimming.
+        led_output: PWM output driving LED dimming ('pwmN' / 'gpioN'), None = no dimming.
+        Heater and body fan outputs come from config.PWM_HEATER / config.PWM_FAN.
         led_brightness / led_night_brightness: LED brightness by day / at night; night
         is the local time window led_night_start-led_night_end ('HH:MM', None = never),
         applied once the system has been up for led_night_delay seconds.
@@ -94,8 +95,9 @@ class ThermalController:
             self.envi = SHT31Sensor(config.ENVI_BUS, config.ENVI_ADDR)
             
         # Initialize actuators with inverted option
-        self.heater = PWMController(config.PWM_HEATER, inverted=config.PWM_HEATER_INVERTED)
-        self.fan = PWMController(config.PWM_FAN, inverted=config.PWM_FAN_INVERTED)
+        self.heater = pwm_output(config.PWM_HEATER, inverted=config.PWM_HEATER_INVERTED)
+        self.fan = pwm_output(config.PWM_FAN, inverted=config.PWM_FAN_INVERTED)
+        self.heater_present = False
         # CPU fan and LED dimming are resolved in setup() (needs sysfs)
         self.cpu_fan_gpio = cpu_fan_gpio
         self.cpu_fan_pwm_gpio = cpu_fan_pwm_gpio
@@ -104,7 +106,7 @@ class ThermalController:
         self.cpu_fan_full_temp = cpu_fan_full_temp
         self._cpu_fan_kick_until = 0.0
         self.last_cpu_fan_pwm = 0.0
-        self.led_dim_gpio = led_dim_gpio
+        self.led_output = led_output
         self.led = None
         self.led_day_brightness = max(0.0, min(100.0, float(led_brightness)))
         self.led_night_brightness = max(0.0, min(100.0, float(led_night_brightness)))
@@ -210,8 +212,10 @@ class ThermalController:
             "led_night_end": self.led_night_end.strftime('%H:%M') if self.led_night_end else None,
             "led_night_delay": self.led_night_delay,
             "board_variant": self.board_variant,
-            "pwm_heater": self.heater.channel,
-            "pwm_fan": self.fan.channel,
+            "pwm_heater": self.heater.label,
+            "pwm_fan": self.fan.label,
+            "pwm_led": self.led.label if self.led is not None else None,
+            "heater_present": self.heater_present,
             "error_count": self.error_count,
             "cpu_temp": getattr(self, 'last_cpu_temp', None),
             "cpu_fan_threshold": self.cpu_fan_threshold,
@@ -347,23 +351,18 @@ class ThermalController:
         return True
 
     def _setup_led(self):
-        """LED dimming via pwm-gpio; failures are not fatal"""
-        if self.led_dim_gpio is None:
+        """LED dimming; failures are not fatal"""
+        if self.led_output is None:
             return
-        chip = find_pwmchip(self.led_dim_gpio)
-        if chip is None:
-            logger.warning(f"LED dimming: no pwm-gpio chip for GPIO{self.led_dim_gpio} "
-                           f"(dtoverlay=pwm-gpio,gpio={self.led_dim_gpio} not loaded - reboot needed?)")
-            return
-        led = PWMController(0, chip=chip, period_ns=config.LED_PWM_PERIOD_NS)
+        led = pwm_output(self.led_output, period_ns=config.LED_PWM_PERIOD_NS)
         if not led.setup():
-            logger.warning("LED dimming: PWM setup failed, LEDs stay at full brightness")
+            logger.warning("LED dimming: PWM setup failed, LED brightness not controlled")
             return
         self.led = led
         schedule = (f"night {self.led_night_brightness:g}% "
                     f"{self.led_night_start:%H:%M}-{self.led_night_end:%H:%M} "
                     f"after {self.led_night_delay:g} s uptime" if self.led_night_start else "no night dimming")
-        logger.info(f"LED dimming: software PWM on GPIO{self.led_dim_gpio} ({chip.name}), "
+        logger.info(f"LED dimming: {led.label} ({led.base_path.name}), "
                     f"day {self.led_day_brightness:g}%, {schedule}")
         self.update_led()
 
@@ -384,14 +383,17 @@ class ThermalController:
         if not self.envi_available:
             logger.warning("ENVI sensor not available - monitoring only")
 
-        # Actuators must work
-        heater_ok = self.heater.setup()
+        # Fans must work. A heater that cannot be driven (e.g. software PWM before
+        # the reboot that loads its overlay) stays off, which is safe - keep cooling.
+        self.heater_present = self.heater.setup()
+        if not self.heater_present:
+            logger.error(f"Heater output {self.heater.label} not available - heater stays OFF")
         fan_ok = self.fan.setup()
-        
+
         cpu_fan_ok = self._setup_cpu_fan()
         self._setup_led()
 
-        if not (heater_ok and fan_ok and cpu_fan_ok):
+        if not (fan_ok and cpu_fan_ok):
             logger.error("Failed to initialize actuators - cannot continue")
             return False
 

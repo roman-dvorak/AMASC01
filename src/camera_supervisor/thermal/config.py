@@ -28,8 +28,11 @@ ENVI_ADDR = 0x44
 ENVI_TYPE = 'SHT40'
 
 # PWM Configuration
-PWM_HEATER = 0  # PWM0 for DOME heating
-PWM_FAN = 1     # PWM1 for BODY fan
+# Output specs: "pwmN" = SoC hardware PWM channel N (GPIO12 = pwm0, GPIO13 = pwm1),
+#               "gpioN" = software PWM, kernel pwm-gpio on GPIO N (dtoverlay=pwm-gpio,gpio=N)
+PWM_HEATER = "pwm0"  # DOME heating (AMRPI4HAT01A-C)
+PWM_FAN = "pwm1"     # BODY fan (AMRPI4HAT01A-C)
+LED_DIM = None       # LED dimming, None = not wired (AMRPI4HAT01A-D)
 PWM_HEATER_INVERTED = False  # If True, 100% = OFF, 0% = ON
 PWM_FAN_INVERTED = False     # If True, 100% = OFF, 0% = ON
 PWM_SYSFS = Path("/sys/class/pwm")
@@ -39,7 +42,6 @@ PWM_PERIOD_NS = 20_000_000   # 50 Hz for heater and fans
 CPU_FAN_PWM_GPIO = 6         # CPU fan (J6), all AMRPI4HAT01 revisions
 CPU_FAN_MIN_PWM = 30.0       # lowest duty cycle at which the fan still spins reliably (%)
 CPU_FAN_KICK_TIME = 1.0      # full power for this long when the fan starts from standstill (s)
-LED_DIM_GPIO = 17            # LED dimming on AMHATLED01 (J8 pin 7), AMRPI4HAT01E and later
 LED_PWM_PERIOD_NS = 2_000_000  # 500 Hz, no visible flicker
 LED_BRIGHTNESS = 100.0       # default LED brightness (%), daytime
 LED_NIGHT_BRIGHTNESS = 10.0  # LED brightness at night (%), 0 = off
@@ -48,9 +50,12 @@ LED_NIGHT_END = "07:00"
 LED_NIGHT_DELAY = 300.0      # full LED brightness for this long after boot, also at night (s)
 LED_GAMMA = 2.2              # perceived brightness -> duty cycle
 
-# Board variants (BOARD_VARIANT in /amasc01.env)
-PWM_SWAPPED_VARIANTS = ("AMRPI4HAT01D", "AMRPI4HAT01E")  # heater on PWM1, body fan on PWM0
-LED_DIM_VARIANTS = ("AMRPI4HAT01E",)                     # GPIO17 wired to the LED dimming input
+# Board variants (BOARD_VARIANT in /amasc01.env): outputs that differ from the defaults above
+BOARD_OUTPUTS = {
+    "AMRPI4HAT01D": {"heater": "pwm1", "fan": "pwm0"},
+    # heater on GPIO26 (software PWM), LED dimming (AMHATLED01, J8 pin 7) on GPIO13 = PWM1
+    "AMRPI4HAT01E": {"heater": "gpio26", "fan": "pwm0", "led": "pwm1"},
+}
 
 # PID Parameters
 KP = 10.0  # Proportional gain

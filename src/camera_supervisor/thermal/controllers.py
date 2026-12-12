@@ -137,17 +137,49 @@ def find_pwmchip(gpio=None):
     return None
 
 
+def parse_output(spec):
+    """'pwm1' -> ('pwm', 1), 'gpio26' -> ('gpio', 26); a plain int is a hardware channel"""
+    if isinstance(spec, int):
+        return "pwm", spec
+    spec = str(spec).strip().lower()
+    for kind in ("pwm", "gpio"):
+        if spec.startswith(kind) and spec[len(kind):].isdigit():
+            return kind, int(spec[len(kind):])
+    raise ValueError(f"invalid PWM output '{spec}' (expected pwmN or gpioN)")
+
+
+def output_label(spec):
+    """Human readable output name: 'PWM1', 'GPIO26'"""
+    kind, num = parse_output(spec)
+    return f"{kind.upper()}{num}"
+
+
+def pwm_output(spec, inverted=False, period_ns=PWM_PERIOD_NS):
+    """PWMController for an output spec ('pwmN' hardware channel, 'gpioN' pwm-gpio)"""
+    kind, num = parse_output(spec)
+    if kind == "pwm":
+        return PWMController(num, inverted=inverted, period_ns=period_ns, label=output_label(spec))
+    chip = find_pwmchip(num)
+    return PWMController(0, inverted=inverted, period_ns=period_ns, label=output_label(spec),
+                         chip=chip, missing=None if chip else
+                         f"no pwm-gpio chip for GPIO{num} (dtoverlay=pwm-gpio,gpio={num} not loaded - reboot needed?)")
+
+
 class PWMController:
     """Control a PWM output via sysfs.
 
     chip: Path of /sys/class/pwm/pwmchipN; None = SoC hardware PWM.
     period_ns: PWM period (default 20 ms = 50 Hz).
+    missing: reason why the output does not exist; setup() then fails with it.
     """
 
-    def __init__(self, channel, inverted=False, chip=None, period_ns=PWM_PERIOD_NS):
+    def __init__(self, channel, inverted=False, chip=None, period_ns=PWM_PERIOD_NS,
+                 label=None, missing=None):
         self.channel = channel
         self.inverted = inverted
         self.period_ns = int(period_ns)
+        self.label = label or f"PWM{channel}"
+        self.missing = missing
         if chip is None:
             chip = find_pwmchip() or PWM_SYSFS / "pwmchip0"
         self.base_path = Path(chip)
@@ -156,6 +188,9 @@ class PWMController:
 
     def setup(self):
         """Initialize PWM channel"""
+        if self.missing:
+            logger.error(f"PWM {self.label}: {self.missing}")
+            return False
         try:
             # Export PWM if not already exported
             if not self.pwm_path.exists():
@@ -176,7 +211,7 @@ class PWMController:
 
             self.enabled = True
             inverted_str = " (inverted)" if self.inverted else ""
-            logger.info(f"PWM {self.base_path.name}/pwm{self.channel} initialized, "
+            logger.info(f"PWM {self.label} ({self.base_path.name}/pwm{self.channel}) initialized, "
                         f"{1e9 / self.period_ns:g} Hz{inverted_str}")
             return True
         except Exception as e:
@@ -215,6 +250,8 @@ class PWMController:
 
     def disable(self):
         """Disable PWM output"""
+        if self.missing:
+            return
         try:
             if self.pwm_path.exists():
                 with open(self.pwm_path / "enable", "w") as f:

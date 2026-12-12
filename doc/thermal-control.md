@@ -55,16 +55,16 @@ For DOME, BODY and ENVI the daemon also computes the **dew point** (Magnus formu
 
 | Output | Driven by | Control |
 |---|---|---|
-| **Heater** | hardware PWM (50 Hz) | PID on DOME temperature |
+| **Heater** | hardware PWM (50 Hz); AMRPI4HAT01E: software PWM on GPIO26 | PID on DOME temperature |
 | **Body fan** | hardware PWM (50 Hz) | linear on BODY temperature |
 | **CPU fan** | software PWM (50 Hz, kernel `pwm-gpio` on GPIO6) | CPU temperature, curve with hysteresis |
-| **LED dimming** | software PWM (500 Hz, kernel `pwm-gpio` on GPIO17) | day/night schedule by local time, AMRPI4HAT01E only |
+| **LED dimming** | hardware PWM1 (500 Hz, GPIO13) | day/night schedule by local time, AMRPI4HAT01E only |
 
-The software PWM outputs need the `pwm-gpio` overlays in `/boot/firmware/config.txt`, which the installer adds; they
-are active after the next **reboot**. Until then the CPU fan is only switched on/off (GPIO `CPU_FAN_GPIO`) and LED
-dimming is not available.
+The software PWM outputs need the `pwm-gpio` overlays in `/boot/firmware/config.txt` (the same for all board
+revisions), which the installer adds; they are active after the next **reboot**. Until then the CPU fan is only
+switched on/off (GPIO `CPU_FAN_GPIO`) and on AMRPI4HAT01E the heater stays **off**.
 
-Which PWM channel drives the heater and which the fan depends on the board variant, see
+Which output drives the heater, the fan and the LEDs depends on the board variant, see
 [AMRPI4HAT01 – thermal outputs](amrpi4hat01.md#thermal-outputs).
 
 ### Control loop
@@ -124,7 +124,7 @@ sudo systemctl restart thermal-control
 
 | Variable | Default | Description |
 |---|---|---|
-| `BOARD_VARIANT` | `AMRPI4HAT01A` (example file) | revision of the carrier board, selects the PWM channel mapping and LED dimming – **set it to the revision of your board**, e.g. `AMRPI4HAT01E` |
+| `BOARD_VARIANT` | `AMRPI4HAT01A` (example file) | revision of the carrier board, selects the output mapping (heater, fan, LED dimming) – **set it to the revision of your board**, e.g. `AMRPI4HAT01E` |
 | `TARGET_TEMP` | `20` | DOME target temperature in °C (0–60) |
 | `COOLING_MIN` | `30` | BODY temperature in °C for 0 % fan |
 | `COOLING_MAX` | `70` | BODY temperature in °C for 100 % fan |
@@ -149,7 +149,7 @@ LED_NIGHT_START=17:00
 ```
 
 The board revision is printed on the PCB (`AMRPI4HAT01D`). The variant in use is shown on the first line of
-`thermal-control-cli status` together with the PWM channels.
+`thermal-control-cli status` together with the outputs.
 
 Other parameters (sensor buses and addresses, sensor types, PID gains, failsafe values, valid temperature range) are
 constants in [thermal/config.py](../src/camera_supervisor/thermal/config.py).
@@ -190,7 +190,7 @@ control only works while the BODY sensor is available.
 
 | Section | Fields |
 |---|---|
-| header | board variant and PWM channels for heater and fan |
+| header | board variant and outputs for heater, fan and LEDs (`HEATER OUTPUT MISSING` if the heater cannot be driven) |
 | DOME | temperature, humidity, dew point, heater power (AUTO / MANUAL) |
 | BODY | temperature, humidity, dew point, pressure, fan speed (AUTO / MANUAL) |
 | CPU | SoC temperature, CPU fan speed in % (ON/OFF without PWM) (AUTO / MANUAL) |
@@ -266,7 +266,8 @@ the daemon: `/var/run/thermal-control-status.json` is rewritten every second.
 | `led_day_brightness`, `led_night_brightness`, `led_night_start`, `led_night_end`, `led_night_delay` | LED schedule |
 | `heater_override`, `fan_override`, `cpu_fan_override` | manual values, `null` = automatic |
 | `target_temp`, `cooling_min`, `cooling_max`, `cpu_fan_threshold`, `cpu_fan_full_temp`, `body_fan_threshold` | parameters |
-| `board_variant`, `pwm_heater`, `pwm_fan` | board variant and PWM channel mapping |
+| `board_variant`, `pwm_heater`, `pwm_fan`, `pwm_led` | board variant and outputs (`PWM0`, `PWM1`, `GPIO26`, …) |
+| `heater_present` | heater output could be set up (`false` e.g. before the reboot after an update) |
 | `failsafe_mode`, `error_count` | failsafe flag, consecutive DOME read errors |
 | `dome_available`, `body_available`, `envi_available` | sensor in use (not failed) |
 | `dome_healthy`, `body_healthy`, `envi_healthy`, `cpu_healthy` | valid reading in the last 10 s |
@@ -285,7 +286,8 @@ Missing values are `null`. The socket protocol for sending commands is described
 | heater and fan swapped | wrong `BOARD_VARIANT` in `/amasc01.env` |
 | `CPU fan not configured (...)` | neither the `pwm-gpio` overlay for GPIO6 nor `CPU_FAN_GPIO` is available |
 | CPU fan only ON/OFF, `cpu_fan_mode` is `gpio` | the `pwm-gpio` overlay is not loaded: reboot after the update, check `ls /sys/bus/platform/drivers/pwm-gpio/` and the `CAMERA_SUPERVISOR` block in `/boot/firmware/config.txt` |
-| `LED dimming not available` | `BOARD_VARIANT` is not `AMRPI4HAT01E`, or the overlay is not loaded yet (reboot) |
+| `LED dimming not available` | `BOARD_VARIANT` is not `AMRPI4HAT01E` |
+| `HEATER OUTPUT MISSING` in the status | AMRPI4HAT01E: the `pwm-gpio` overlay for GPIO26 is not loaded – reboot after the update |
 | LEDs do not dim at night | manual brightness set with `led-brightness` (run `led-auto`), wrong time zone (`timedatectl`), or less than `LED_NIGHT_DELAY` since boot |
 | CPU fan hums but does not start at low speed | raise `CPU_FAN_MIN_PWM` in [thermal/config.py](../src/camera_supervisor/thermal/config.py) |
 | changes made with the CLI are gone | runtime changes are not persistent, use `/amasc01.env` |

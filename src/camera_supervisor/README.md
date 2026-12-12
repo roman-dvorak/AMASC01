@@ -33,8 +33,8 @@ This page is for development: code layout, running from a git checkout and the s
 
 ## Architecture
 
-`thermal_control.py` reads the configuration, applies the board variant (`PWM_SWAPPED_VARIANTS` – `AMRPI4HAT01D`
-and `AMRPI4HAT01E` – swap `PWM_HEATER` and `PWM_FAN`; `LED_DIM_VARIANTS` – `AMRPI4HAT01E` – enable LED dimming) and
+`thermal_control.py` reads the configuration, applies the board variant (`BOARD_OUTPUTS` in `config.py` maps the
+heater, body fan and LED dimming to PWM outputs per `BOARD_VARIANT`) and
 creates a `ThermalController`. `ThermalController.run()` reads all sensors once per second, drives the heater (PID on
 DOME), the body fan (linear on BODY) and the CPU fan (curve with hysteresis on CPU temperature), handles sensor
 failures and writes the status JSON.
@@ -43,9 +43,19 @@ failures and writes the status JSON.
 
 | Output | Driver | Period | sysfs chip |
 |---|---|---|---|
-| heater, body fan | SoC hardware PWM (`pwm-2chan`, GPIO12/13) | 20 ms | first chip that is not a `pwm-gpio` |
-| CPU fan | software PWM, kernel `pwm-gpio` (`dtoverlay=pwm-gpio,gpio=6`) | 20 ms | `pwm-gpio` chip with GPIO6 |
-| LED dimming | software PWM, kernel `pwm-gpio` (`dtoverlay=pwm-gpio,gpio=17`) | 2 ms | `pwm-gpio` chip with GPIO17 |
+| `pwm0`, `pwm1` | SoC hardware PWM (`pwm-2chan`, GPIO12 / GPIO13) | per output | first chip that is not a `pwm-gpio` |
+| `gpio6` – CPU fan | software PWM, kernel `pwm-gpio` (`dtoverlay=pwm-gpio,gpio=6`) | 20 ms | `pwm-gpio` chip with GPIO6 |
+| `gpio26` – heater on AMRPI4HAT01E | software PWM, kernel `pwm-gpio` (`dtoverlay=pwm-gpio,gpio=26`) | 20 ms | `pwm-gpio` chip with GPIO26 |
+
+| `BOARD_VARIANT` | heater | body fan | LED dimming |
+|---|---|---|---|
+| A, B, C (default) | `pwm0` | `pwm1` | – |
+| `AMRPI4HAT01D` | `pwm1` | `pwm0` | – |
+| `AMRPI4HAT01E` | `gpio26` | `pwm0` | `pwm1` (2 ms) |
+
+The overlays in `config.txt.fragment` are the same for all revisions; GPIO26 is not connected on AMRPI4HAT01A–D.
+A heater output that cannot be set up (no `pwm-gpio` chip before the reboot) is not fatal: the heater stays off,
+`heater_present` is `false` and the fans keep running. A missing body fan or CPU fan output stops the daemon.
 
 `pwmchipN` numbers depend on the probe order, so `find_pwmchip()` identifies the chips by their device tree node
 (`compatible = "pwm-gpio"` and the pin in `gpios`). Without the `pwm-gpio` chip for GPIO6 (overlay not loaded yet,

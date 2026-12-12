@@ -7,12 +7,12 @@ outside air sensor and the fan.
 
 This page describes revisions **AMRPI4HAT01D** and **AMRPI4HAT01E**. Schematic, PCB and manufacturing data are in the
 AMRPI4HAT01 repository ([D](https://github.com/roman-dvorak/AMRPI4HAT01/tree/AMRPI4HAT01D),
-[E](https://github.com/roman-dvorak/AMRPI4HAT01/tree/AMRPI4HAT01E)).
+[E](https://github.com/roman-dvorak/AMRPI4HAT01/tree/AMRPI4HAT01E-release)).
 
 | Revision | Difference |
 |---|---|
 | AMRPI4HAT01D | – |
-| AMRPI4HAT01E | LED dimming: GPIO17 is connected to the dimming input of AMHATLED01 (J8 pin 7) |
+| AMRPI4HAT01E | LED dimming on GPIO13 (PWM1, J8 pin 7); the heater moved to GPIO26 (software PWM) |
 
 ## What the board does
 
@@ -35,11 +35,15 @@ stays off. The revision is printed on the board (e.g. `AMRPI4HAT01E`) and is set
 BOARD_VARIANT=AMRPI4HAT01E
 ```
 
-| `BOARD_VARIANT` | Heater / body fan | LED dimming |
-|---|---|---|
-| `AMRPI4HAT01A`, `B`, `C` | PWM0 / PWM1 | no |
-| `AMRPI4HAT01D` | PWM1 / PWM0 | no |
-| `AMRPI4HAT01E` | PWM1 / PWM0 | yes (GPIO17) |
+| `BOARD_VARIANT` | Heater | Body fan | LED dimming |
+|---|---|---|---|
+| `AMRPI4HAT01A`, `B`, `C` | PWM0 (GPIO12) | PWM1 (GPIO13) | no |
+| `AMRPI4HAT01D` | PWM1 (GPIO13) | PWM0 (GPIO12) | no |
+| `AMRPI4HAT01E` | GPIO26, software PWM | PWM0 (GPIO12) | PWM1 (GPIO13) |
+
+The device tree overlays in `config.txt` are the same for all revisions; only `BOARD_VARIANT` selects which output
+drives what. A wrong variant on AMRPI4HAT01E drives the LEDs with the heater power (LEDs off or flickering) and
+leaves the heater off.
 
 After changing it restart the service:
 
@@ -96,7 +100,7 @@ The STORAGE LED is `/sys/class/leds/sdact`.
 #### Dimming
 
 On **AMRPI4HAT01E** the brightness of all three LEDs can be reduced or the LEDs switched off. The thermal control
-service drives the dimming input with a 500 Hz PWM signal and by default **dims the LEDs to 10 % at night**
+service drives the dimming input with a 500 Hz hardware PWM signal (GPIO13) and by default **dims the LEDs to 10 % at night**
 (18:00–07:00 local time), 5 minutes after the camera starts. The schedule is set in `/amasc01.env`, see
 [thermal control – configuration](thermal-control.md#configuration):
 
@@ -187,7 +191,7 @@ The sensor is powered from 5 V, but its I²C lines must work with 3.3 V logic.
 | 4 | I²C SDA |
 | 5 | I²C SCL |
 | 6 | GND |
-| 7 | LED dimming – GPIO17 on AMRPI4HAT01E, not connected on AMRPI4HAT01D |
+| 7 | LED dimming – GPIO13 (PWM1) through 33 Ω on AMRPI4HAT01E, not connected on AMRPI4HAT01D |
 | 8 | 12 V for the fan |
 
 ## Technical reference
@@ -199,8 +203,8 @@ The sensor is powered from 5 V, but its I²C lines must work with 3.3 V logic.
 | GPIO2 / GPIO3 | 3 / 5 | I²C bus 1 (SDA / SCL) |
 | GPIO6 | 31 | CPU fan – software PWM (`dtoverlay=pwm-gpio,gpio=6`); on/off fallback sysfs GPIO `518` |
 | GPIO12 | 32 | PWM0 – body fan |
-| GPIO13 | 33 | PWM1 – heater |
-| GPIO17 | 11 | LED dimming – software PWM (`dtoverlay=pwm-gpio,gpio=17`), AMRPI4HAT01E only |
+| GPIO13 | 33 | PWM1 – heater (AMRPI4HAT01D); LED dimming (AMRPI4HAT01E) |
+| GPIO26 | 37 | heater – software PWM (`dtoverlay=pwm-gpio,gpio=26`), AMRPI4HAT01E only |
 | GPIO22 | 15 | STORAGE LED |
 | GPIO27 | 13 | NETWORK LED |
 | ID_SD / ID_SC | 27 / 28 | HAT ID EEPROM (not populated) |
@@ -218,10 +222,12 @@ The sensor is powered from 5 V, but its I²C lines must work with 3.3 V logic.
 
 - Power: PoE module (SDaPo DP1435) → +12 V → step-down converter (TPS563257) → 5 V for the Raspberry Pi.
 - Heater and fans are switched on the low side by N-MOSFETs; pull-downs keep them off until the software takes over.
-  PWM runs at 50 Hz (heater and body fan: SoC hardware PWM, CPU fan: kernel `pwm-gpio` software PWM).
+  PWM runs at 50 Hz (body fan: SoC hardware PWM; heater: hardware PWM, on AMRPI4HAT01E kernel `pwm-gpio` software
+  PWM on GPIO26; CPU fan: `pwm-gpio` software PWM).
 - LED dimming (AMHATLED01): an N-MOSFET switches the common cathode of the LEDs; a 10 kΩ pull-up to 3.3 V keeps the
-  LEDs on when the input is not driven (AMRPI4HAT01D, or before the service starts). Jumper JP1 on AMHATLED01 bypasses
-  the MOSFET (LEDs always at full brightness).
+  LEDs on when the input is not driven (AMRPI4HAT01D and older). On AMRPI4HAT01E the input is driven by PWM1, which
+  is low until the thermal control service starts, so the LEDs stay dark during boot. Jumper JP1 on AMHATLED01
+  bypasses the MOSFET (LEDs always at full brightness).
 - The 12 V fan supply for AMHATLED01 is switched on the high side and follows J7.
 - I²C bus 1 has 3.9 kΩ pull-ups to 3.3 V.
 - The HAT ID EEPROM (CAT24C256) is **not populated up to and including revision D**, so the Raspberry Pi does not

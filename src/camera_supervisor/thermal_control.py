@@ -13,9 +13,8 @@ import os
 from thermal import (
     ThermalController, SocketServer,
     TARGET_TEMP, COOLING_TEMP_MIN, COOLING_TEMP_MAX, CPU_FAN_THRESHOLD, BODY_FAN_THRESHOLD,
-    CPU_FAN_FULL_TEMP, CPU_FAN_PWM_GPIO, LED_BRIGHTNESS, LED_DIM_GPIO,
+    CPU_FAN_FULL_TEMP, CPU_FAN_PWM_GPIO, LED_BRIGHTNESS, BOARD_OUTPUTS,
     LED_NIGHT_BRIGHTNESS, LED_NIGHT_START, LED_NIGHT_END, LED_NIGHT_DELAY,
-    PWM_SWAPPED_VARIANTS, LED_DIM_VARIANTS,
 )
 
 
@@ -261,10 +260,11 @@ def main():
     board_variant = os.getenv("BOARD_VARIANT", "").upper()
     if board_variant:
         logger.info(f"Board variant: {board_variant}")
-    if board_variant in PWM_SWAPPED_VARIANTS:
-        config.PWM_HEATER, config.PWM_FAN = config.PWM_FAN, config.PWM_HEATER
-        logger.info(f"{board_variant}: PWM channels swapped (heater={config.PWM_HEATER}, fan={config.PWM_FAN})")
-    led_dim_gpio = LED_DIM_GPIO if board_variant in LED_DIM_VARIANTS else None
+    outputs = BOARD_OUTPUTS.get(board_variant, {})
+    config.PWM_HEATER = outputs.get("heater", config.PWM_HEATER)
+    config.PWM_FAN = outputs.get("fan", config.PWM_FAN)
+    led_output = outputs.get("led", config.LED_DIM)
+    logger.info(f"Outputs: heater={config.PWM_HEATER} fan={config.PWM_FAN} led={led_output}")
     
     logger.info("=== AllSky Camera Thermal Control System ===")
     logger.info(f"Target temperature: {config.TARGET_TEMP}°C")
@@ -276,7 +276,7 @@ def main():
                    f"cpu_fan_pwm_gpio={args.cpu_fan_pwm_gpio} cpu_fan_gpio={args.cpu_fan_gpio} "
                    f"cpu_threshold={args.cpu_fan_threshold}°C cpu_full={args.cpu_fan_full_temp}°C "
                    f"body_threshold={args.body_fan_threshold}°C "
-                   f"led_dim_gpio={led_dim_gpio} led_brightness={args.led_brightness:g}% "
+                   f"heater={config.PWM_HEATER} fan={config.PWM_FAN} led={led_output} led_brightness={args.led_brightness:g}% "
                    f"led_night={args.led_night_brightness:g}% {args.led_night_start}-{args.led_night_end} "
                    f"delay={args.led_night_delay:g}s")
 
@@ -286,7 +286,7 @@ def main():
         body_fan_threshold=args.body_fan_threshold,
         cpu_fan_pwm_gpio=args.cpu_fan_pwm_gpio,
         cpu_fan_full_temp=args.cpu_fan_full_temp,
-        led_dim_gpio=led_dim_gpio,
+        led_output=led_output,
         led_brightness=args.led_brightness,
         led_night_brightness=args.led_night_brightness,
         led_night_start=args.led_night_start,

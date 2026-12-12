@@ -155,8 +155,7 @@ class SocketServer:
             if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
                 return {"error": "Invalid LED brightness (0-100)"}
             if self.controller.led is None:
-                return {"error": "LED dimming not available (needs BOARD_VARIANT=AMRPI4HAT01E "
-                                 "and dtoverlay=pwm-gpio,gpio=17)"}
+                return {"error": "LED dimming not available (needs BOARD_VARIANT=AMRPI4HAT01E)"}
             self.controller.led_override = float(percent)
             if not self.controller.set_led_brightness(percent):
                 return {"error": "Failed to set LED PWM"}
