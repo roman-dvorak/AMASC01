@@ -433,35 +433,61 @@ class SHT40Sensor:
             logger.error(f"Failed to connect to SHT40: {e}")
             return False
 
-    def _read_temperature_and_humidity(self):
-        """Perform a single measurement and return (temperature, humidity).
+    # (command, wait before read in s): high precision takes max 8.3 ms,
+    # lowest precision max 1.6 ms.
+    _MEASURE_HIGH = (0xFD, 0.010)
+    _MEASURE_LOW = (0xE0, 0.003)
+    _RETRIES = 5  # low precision retries after the high precision attempt
 
-        SHT40 measurement command: 0xFD (high precision)
-        """
-        # 1) Send measurement command (samostatná write transakce)
-        try:
-            write = i2c_msg.write(self.address, [0xFD])
-            self.bus.i2c_rdwr(write)
-        except Exception as e:
-            logger.error(f"SHT40 write failed on bus {self.bus_num}, addr 0x{self.address:02x}: {e}")
-            raise
+    @staticmethod
+    def _crc8(data):
+        """Sensirion CRC-8 (polynomial 0x31, init 0xFF)."""
+        crc = 0xFF
+        for byte in data:
+            crc ^= byte
+            for _ in range(8):
+                crc = ((crc << 1) ^ 0x31) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        return crc
 
-        # 2) Počkat na konverzi (dejme 20 ms rezervu)
-        time.sleep(0.02)
-
-        # 3) Čistý read 6 bytů (bez command byte)
-        try:
-            read = i2c_msg.read(self.address, 6)
-            self.bus.i2c_rdwr(read)
-            data = list(read)
-        except Exception as e:
-            logger.error(f"SHT40 read failed on bus {self.bus_num}, addr 0x{self.address:02x}: {e}")
-            raise
+    def _measure_raw(self, command, wait):
+        """Send one measurement command and return the 6 CRC-checked bytes."""
+        self.bus.i2c_rdwr(i2c_msg.write(self.address, [command]))
+        time.sleep(wait)
+        read = i2c_msg.read(self.address, 6)
+        self.bus.i2c_rdwr(read)
+        data = list(read)
 
         if len(data) != 6:
-            raise ValueError(f"SHT40 returned {len(data)} bytes instead of 6: {data}")
+            raise ValueError(f"returned {len(data)} bytes instead of 6: {data}")
+        if self._crc8(data[0:2]) != data[2] or self._crc8(data[3:5]) != data[5]:
+            raise ValueError(f"CRC mismatch: {data}")
+        return data
 
-        # (volitelně – CRC check, můžeš přidat později)
+    def _read_temperature_and_humidity(self):
+        """Perform a measurement and return (temperature, humidity).
+
+        The sensor drops its pending result when an edge of the 50 Hz fan/heater
+        PWM couples into the I2C lines, so the read then gets a NACK (or corrupted
+        data). The longer the gap between the command and the read, the more
+        likely an edge falls into it - with 20 ms (one PWM period) it is certain.
+        So read as soon as the conversion is done, verify the CRC, and retry with
+        the fast low precision command, which leaves only a ~3 ms window.
+        """
+        last_error = None
+        for attempt in range(1 + self._RETRIES):
+            command, wait = self._MEASURE_HIGH if attempt == 0 else self._MEASURE_LOW
+            try:
+                data = self._measure_raw(command, wait)
+                break
+            except (OSError, ValueError) as e:
+                last_error = e
+                logger.debug(f"SHT40 bus {self.bus_num}, addr 0x{self.address:02x}: "
+                             f"attempt {attempt + 1} (cmd 0x{command:02X}) failed: {e}")
+                time.sleep(0.002)
+        else:
+            logger.error(f"SHT40 on bus {self.bus_num}, addr 0x{self.address:02x}: "
+                         f"no valid data after {1 + self._RETRIES} attempts: {last_error}")
+            raise last_error
 
         # Extract temperature: bytes 0-1
         temp_raw = (data[0] << 8) | data[1]
